@@ -90,19 +90,16 @@ bool ends_with_ci(std::string_view s, std::string_view suffix)
 
 bool load_font_or_default(std::string& font_path, MathFont& font, std::string* err)
 {
-    if (font_path.empty())
+    if (!font_path.empty())
     {
-        font_path = MathFont::find_default_font();
+        return font.load_file(font_path, err);
     }
-    if (font_path.empty())
+    if (!font.load_default(err))
     {
-        if (err)
-        {
-            *err = "no math font found (pass --font <path.ttf> or set FEX_FONT)";
-        }
         return false;
     }
-    return font.load_file(font_path, err);
+    font_path = font.path();
+    return true;
 }
 
 #ifdef FEX_WITH_VULKAN

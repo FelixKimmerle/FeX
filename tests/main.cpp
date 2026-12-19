@@ -81,10 +81,8 @@ void check_ast_equiv(const char* fex_src, const char* latex_src)
 fex::MathFont load_test_font()
 {
     fex::MathFont font;
-    const std::string p = fex::MathFont::find_default_font();
-    CHECK(!p.empty());
     std::string err;
-    CHECK(font.load_file(p, &err));
+    CHECK(font.load_default(&err));
     return font;
 }
 
@@ -179,6 +177,33 @@ void test_font_math_table()
     if (hc)
     {
         CHECK(!hc->variants.empty() || !hc->assembly.empty());
+    }
+
+    // Embedded default font contract
+    {
+        fex::MathFont emb;
+        std::string err;
+#ifdef FEX_EMBED_FONT
+        CHECK(fex::MathFont::has_embedded_default_font());
+        CHECK(emb.load_embedded_default(&err));
+        CHECK_EQ(emb.path(), std::string("<embedded:DejaVuMathTeXGyre.ttf>"));
+        CHECK(emb.has_math_table());
+        CHECK_EQ(emb.math().axis_height, 275);
+        CHECK_EQ(emb.math().fraction_rule_thickness, 64);
+#else
+        CHECK(!fex::MathFont::has_embedded_default_font());
+        CHECK(!emb.load_embedded_default(&err));
+        CHECK(!err.empty());
+#endif
+    }
+
+    // Failed reload must not corrupt an already-loaded font
+    {
+        std::string err;
+        CHECK(!font.load_memory_view({}, &err));
+        CHECK(!err.empty());
+        CHECK(font.is_loaded());
+        CHECK(font.has_math_table());
     }
 }
 

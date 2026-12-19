@@ -1,5 +1,6 @@
 #include "font.hpp"
 
+#include "embedded_font.hpp"
 #include "otf_math.hpp"
 
 #include <stb_truetype.h>
@@ -27,6 +28,11 @@ MathFont::MathFont(MathFont&&) noexcept = default;
 
 MathFont& MathFont::operator=(MathFont&&) noexcept = default;
 
+bool MathFont::has_embedded_default_font()
+{
+    return !detail::embedded_default_font_bytes().empty();
+}
+
 std::string MathFont::find_default_font()
 {
     if (const char* env = std::getenv("FEX_FONT"))
@@ -39,8 +45,14 @@ std::string MathFont::find_default_font()
     const char* const candidates[] = {
         "/usr/share/fonts/TTF/DejaVuMathTeXGyre.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuMathTeXGyre.ttf",
+        "/usr/share/fonts/dejavu/DejaVuMathTeXGyre.ttf",
         "/usr/share/fonts/noto/NotoSansMath-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSansMath-Regular.ttf",
+        "/Library/Fonts/DejaVuMathTeXGyre.ttf",
+        "/Library/Fonts/NotoSansMath-Regular.ttf",
+        "C:/Windows/Fonts/DejaVuMathTeXGyre.ttf",
     };
     for (const char* p : candidates)
     {
@@ -50,6 +62,47 @@ std::string MathFont::find_default_font()
         }
     }
     return {};
+}
+
+bool MathFont::init_from_buffer(const uint8_t* ptr, size_t size, std::string* err)
+{
+    if (!ptr || size == 0)
+    {
+        if (err)
+        {
+            *err = "empty font buffer";
+        }
+        return false;
+    }
+
+    stbtt_fontinfo tmp_info{};
+    const int offset = stbtt_GetFontOffsetForIndex(ptr, 0);
+    if (offset < 0 || !stbtt_InitFont(&tmp_info, ptr, offset))
+    {
+        if (err)
+        {
+            *err = "stbtt_InitFont failed (unsupported font format; use a TrueType .ttf font)";
+        }
+        return false;
+    }
+
+    if (!impl_)
+    {
+        impl_ = std::make_unique<Impl>();
+    }
+    impl_->info = tmp_info;
+
+    auto parsed = detail::parse_opentype_math(ptr, size);
+    has_math_ = parsed.has_math;
+    math_ = parsed.constants;
+    min_connector_overlap_ = parsed.min_connector_overlap;
+    italics_corrections_ = std::move(parsed.italics_corrections);
+    top_accent_attachments_ = std::move(parsed.top_accent_attachments);
+    extended_shapes_ = std::move(parsed.extended_shapes);
+    vertical_constructions_ = std::move(parsed.vertical_constructions);
+    horizontal_constructions_ = std::move(parsed.horizontal_constructions);
+    loaded_ = true;
+    return true;
 }
 
 bool MathFont::load_file(const std::string& path, std::string* err)
@@ -82,47 +135,78 @@ bool MathFont::load_file(const std::string& path, std::string* err)
         }
         return false;
     }
+    if (!load_memory(std::move(bytes), err))
+    {
+        return false;
+    }
     path_ = path;
-    return load_memory(std::move(bytes), err);
+    return true;
 }
 
 bool MathFont::load_memory(std::vector<uint8_t> bytes, std::string* err)
 {
+    if (!init_from_buffer(bytes.data(), bytes.size(), err))
+    {
+        return false;
+    }
+    data_ = std::move(bytes);
+    path_.clear();
+    return true;
+}
+
+bool MathFont::load_memory_view(std::span<const uint8_t> bytes, std::string* err)
+{
+    if (!init_from_buffer(bytes.data(), bytes.size(), err))
+    {
+        return false;
+    }
+    data_.clear();
+    path_.clear();
+    return true;
+}
+
+bool MathFont::load_embedded_default(std::string* err)
+{
+    const auto bytes = detail::embedded_default_font_bytes();
     if (bytes.empty())
     {
         if (err)
         {
-            *err = "empty font buffer";
+            *err = "no embedded default math font (built with --no-embed-font)";
         }
         return false;
     }
-    if (!impl_)
+    if (!load_memory_view(bytes, err))
     {
-        impl_ = std::make_unique<Impl>();
-    }
-
-    const int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
-    if (offset < 0 || !stbtt_InitFont(&impl_->info, bytes.data(), offset))
-    {
-        if (err)
-        {
-            *err = "stbtt_InitFont failed (unsupported font format; use a TrueType .ttf font)";
-        }
         return false;
     }
-
-    data_ = std::move(bytes);
-    auto parsed = detail::parse_opentype_math(data_.data(), data_.size());
-    has_math_ = parsed.has_math;
-    math_ = parsed.constants;
-    min_connector_overlap_ = parsed.min_connector_overlap;
-    italics_corrections_ = std::move(parsed.italics_corrections);
-    top_accent_attachments_ = std::move(parsed.top_accent_attachments);
-    extended_shapes_ = std::move(parsed.extended_shapes);
-    vertical_constructions_ = std::move(parsed.vertical_constructions);
-    horizontal_constructions_ = std::move(parsed.horizontal_constructions);
-    loaded_ = true;
+    path_ = "<embedded:" + std::string(detail::embedded_default_font_name()) + ">";
     return true;
+}
+
+bool MathFont::load_default(std::string* err)
+{
+    if (const char* env = std::getenv("FEX_FONT"))
+    {
+        if (*env)
+        {
+            return load_file(env, err);
+        }
+    }
+    if (has_embedded_default_font())
+    {
+        return load_embedded_default(err);
+    }
+    const std::string p = find_default_font();
+    if (!p.empty())
+    {
+        return load_file(p, err);
+    }
+    if (err)
+    {
+        *err = "no math font found (pass --font <path.ttf>, set FEX_FONT, or build with --embed-font)";
+    }
+    return false;
 }
 
 uint32_t MathFont::glyph_for_codepoint(uint32_t cp) const

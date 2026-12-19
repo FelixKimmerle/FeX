@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -150,7 +151,13 @@ class MathFont
 
     bool load_file(const std::string& path, std::string* err = nullptr);
     bool load_memory(std::vector<uint8_t> bytes, std::string* err = nullptr);
+    // Loads without copying; caller must keep backing storage alive while MathFont is in use.
+    bool load_memory_view(std::span<const uint8_t> bytes, std::string* err = nullptr);
+    bool load_embedded_default(std::string* err = nullptr);
+    // Precedence: FEX_FONT env var -> embedded default font -> system font search.
+    bool load_default(std::string* err = nullptr);
 
+    static bool has_embedded_default_font();
     static std::string find_default_font();
 
     bool is_loaded() const
@@ -192,6 +199,8 @@ class MathFont
     }
 
   private:
+    bool init_from_buffer(const uint8_t* ptr, size_t size, std::string* err);
+
     struct Impl;
     std::vector<uint8_t> data_;
     std::string path_;
