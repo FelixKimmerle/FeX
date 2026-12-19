@@ -15,9 +15,9 @@ struct SymbolInfo
 {
     std::string_view name;
     uint32_t codepoint;
-    AtomClass atom_class;
-    MathVariant variant;
-    bool is_large_op;
+    AtomClass atom_class = AtomClass::Ord;
+    MathVariant variant = MathVariant::Normal;
+    bool is_large_op = false;
 };
 
 // Looks up a named math symbol (Greek letters, operators, arrows, relations, big ops).
@@ -45,7 +45,7 @@ struct MatrixSpec
 };
 
 // Looks up a FeX or LaTeX matrix/grid specification (pmat, pmatrix, cases, aligned, ...).
-bool lookup_matrix_spec(std::string_view name, MatrixSpec& out);
+bool lookup_matrix_spec(std::string_view name, MatrixSpec& out, bool fex_only = false);
 
 // Shared parser helpers operating on arena-allocated AST nodes.
 Node* apply_variant(Node* n, MathVariant v);

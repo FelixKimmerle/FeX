@@ -8,114 +8,42 @@ namespace fex
 namespace
 {
 
+template <size_t N> const char* enum_name(const char* const (&names)[N], size_t idx)
+{
+    return idx < N ? names[idx] : "?";
+}
+
+constexpr const char* kAtomClassNames[] = {"ord", "op", "bin", "rel", "open", "close", "punct", "inner"};
+constexpr const char* kVariantNames[] = {"auto", "normal", "italic", "bold", "bolditalic",
+                                         "bb",   "cal",    "frak",   "mono", "sans"};
+constexpr const char* kLimitsNames[] = {"auto", "limits", "nolimits"};
+constexpr const char* kStyleNames[] = {"display", "display'", "text",         "text'",
+                                       "script",  "script'",  "scriptscript", "scriptscript'"};
+constexpr const char* kOverUnderNames[] = {"overline", "underline", "overbrace", "underbrace", "overset", "underset"};
+
 const char* atom_class_name(AtomClass c)
 {
-    switch (c)
-    {
-    case AtomClass::Ord:
-        return "ord";
-    case AtomClass::Op:
-        return "op";
-    case AtomClass::Bin:
-        return "bin";
-    case AtomClass::Rel:
-        return "rel";
-    case AtomClass::Open:
-        return "open";
-    case AtomClass::Close:
-        return "close";
-    case AtomClass::Punct:
-        return "punct";
-    case AtomClass::Inner:
-        return "inner";
-    }
-    return "?";
+    return enum_name(kAtomClassNames, static_cast<size_t>(c));
 }
 
 const char* variant_name(MathVariant v)
 {
-    switch (v)
-    {
-    case MathVariant::Auto:
-        return "auto";
-    case MathVariant::Normal:
-        return "normal";
-    case MathVariant::Italic:
-        return "italic";
-    case MathVariant::Bold:
-        return "bold";
-    case MathVariant::BoldItalic:
-        return "bolditalic";
-    case MathVariant::Blackboard:
-        return "bb";
-    case MathVariant::Calligraphic:
-        return "cal";
-    case MathVariant::Fraktur:
-        return "frak";
-    case MathVariant::Monospace:
-        return "mono";
-    case MathVariant::Sans:
-        return "sans";
-    }
-    return "?";
+    return enum_name(kVariantNames, static_cast<size_t>(v));
 }
 
 const char* limits_name(LimitsMode m)
 {
-    switch (m)
-    {
-    case LimitsMode::Auto:
-        return "auto";
-    case LimitsMode::Limits:
-        return "limits";
-    case LimitsMode::NoLimits:
-        return "nolimits";
-    }
-    return "?";
+    return enum_name(kLimitsNames, static_cast<size_t>(m));
 }
 
 const char* style_name(MathStyle s)
 {
-    switch (s)
-    {
-    case MathStyle::Display:
-        return "display";
-    case MathStyle::DisplayCramped:
-        return "display'";
-    case MathStyle::Text:
-        return "text";
-    case MathStyle::TextCramped:
-        return "text'";
-    case MathStyle::Script:
-        return "script";
-    case MathStyle::ScriptCramped:
-        return "script'";
-    case MathStyle::ScriptScript:
-        return "scriptscript";
-    case MathStyle::ScriptScriptCramped:
-        return "scriptscript'";
-    }
-    return "?";
+    return enum_name(kStyleNames, static_cast<size_t>(s));
 }
 
 const char* over_under_name(OverUnderKind k)
 {
-    switch (k)
-    {
-    case OverUnderKind::Overline:
-        return "overline";
-    case OverUnderKind::Underline:
-        return "underline";
-    case OverUnderKind::Overbrace:
-        return "overbrace";
-    case OverUnderKind::Underbrace:
-        return "underbrace";
-    case OverUnderKind::Overset:
-        return "overset";
-    case OverUnderKind::Underset:
-        return "underset";
-    }
-    return "?";
+    return enum_name(kOverUnderNames, static_cast<size_t>(k));
 }
 
 void append_cp(std::string& out, uint32_t cp)

@@ -12,23 +12,12 @@ namespace fex::cli
 namespace
 {
 
-void append_utf8(std::string& out, uint32_t cp)
+void append_braille_utf8(std::string& out, uint8_t mask)
 {
-    if (cp < 0x80u)
-    {
-        out.push_back(static_cast<char>(cp));
-    }
-    else if (cp < 0x800u)
-    {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
-    else if (cp < 0x10000u)
-    {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
+    // U+2800..U+28FF always encodes as 3 UTF-8 bytes: E2 (A0 | mask>>6) (80 | mask&3F).
+    out.push_back(static_cast<char>(0xE2u));
+    out.push_back(static_cast<char>(0xA0u | (mask >> 6)));
+    out.push_back(static_cast<char>(0x80u | (mask & 0x3Fu)));
 }
 
 int pixel_contrast(const uint8_t* p, ColorRGBA bg)
@@ -49,72 +38,35 @@ bool is_digit(char c)
 
 bool is_op_char(char c)
 {
-    switch (c)
+    return std::string_view("+-*/^_=<>!~|&,;:'").find(c) != std::string_view::npos;
+}
+
+std::unordered_set<std::string_view> make_sv_set(const std::vector<std::string_view>& names, bool add_quads = false)
+{
+    std::unordered_set<std::string_view> out(names.begin(), names.end());
+    if (add_quads)
     {
-    case '+':
-    case '-':
-    case '*':
-    case '/':
-    case '^':
-    case '_':
-    case '=':
-    case '<':
-    case '>':
-    case '!':
-    case '~':
-    case '|':
-    case '&':
-    case ',':
-    case ';':
-    case ':':
-    case '\'':
-        return true;
-    default:
-        return false;
+        out.insert("quad");
+        out.insert("qquad");
     }
+    return out;
 }
 
 const std::unordered_set<std::string_view>& func_set()
 {
-    static const std::unordered_set<std::string_view> s = []()
-    {
-        std::unordered_set<std::string_view> out;
-        for (auto name : known_function_names())
-        {
-            out.insert(name);
-        }
-        return out;
-    }();
+    static const auto s = make_sv_set(known_function_names());
     return s;
 }
 
 const std::unordered_set<std::string_view>& op_set()
 {
-    static const std::unordered_set<std::string_view> s = []()
-    {
-        std::unordered_set<std::string_view> out;
-        for (auto name : known_operator_names())
-        {
-            out.insert(name);
-        }
-        return out;
-    }();
+    static const auto s = make_sv_set(known_operator_names());
     return s;
 }
 
 const std::unordered_set<std::string_view>& sym_set()
 {
-    static const std::unordered_set<std::string_view> s = []()
-    {
-        std::unordered_set<std::string_view> out;
-        for (auto name : known_symbol_names())
-        {
-            out.insert(name);
-        }
-        out.insert("quad");
-        out.insert("qquad");
-        return out;
-    }();
+    static const auto s = make_sv_set(known_symbol_names(), /*add_quads=*/true);
     return s;
 }
 
@@ -234,7 +186,7 @@ std::string render_braille_preview(const ImageRGBA& img, ColorRGBA bg, int max_c
             {
                 last_non_blank = c;
             }
-            append_utf8(row_str, 0x2800u + static_cast<uint32_t>(mask));
+            append_braille_utf8(row_str, mask);
         }
         if (last_non_blank >= 0)
         {

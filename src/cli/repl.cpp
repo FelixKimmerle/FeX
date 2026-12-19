@@ -183,7 +183,7 @@ int run_repl(MathFont& font, ReplOptions opt)
         editor.load_history(hist_path);
     }
 
-    std::printf("FeX interactive (%s, backend=%s, size=%.0fpx) — :help for commands, Esc for Helix mode\n",
+    std::printf("FeX interactive (%s, backend=%s, size=%.0fpx) - :help for commands, Esc for Helix mode\n",
                 opt.latex ? "latex" : "fex", opt.backend.c_str(), static_cast<double>(opt.render.font_size_px));
 
     const std::string prompt_insert = "\x1b[32m❯\x1b[0m ";
@@ -217,6 +217,28 @@ int run_repl(MathFont& font, ReplOptions opt)
             std::getline(iss, rest);
             rest = trim(rest);
 
+            auto require_last = [&]() -> bool
+            {
+                if (!has_last)
+                {
+                    std::printf("no equation yet\n");
+                }
+                return has_last;
+            };
+            auto set_px_option = [&](const char* label, float& dst, bool allow_zero, const char* usage)
+            {
+                const float px = std::strtof(rest.c_str(), nullptr);
+                if (allow_zero ? (px >= 0.0f) : (px > 0.0f))
+                {
+                    dst = px;
+                    std::printf("%s: %.1f px\n", label, static_cast<double>(px));
+                }
+                else
+                {
+                    std::printf("usage: %s\n", usage);
+                }
+            };
+
             if (cmd == "q" || cmd == "quit")
             {
                 break;
@@ -225,37 +247,22 @@ int run_repl(MathFont& font, ReplOptions opt)
             {
                 print_repl_help();
             }
-            else if (cmd == "fex")
+            else if (cmd == "fex" || cmd == "latex")
             {
-                opt.latex = false;
-                std::printf("parser: fex\n");
+                opt.latex = (cmd == "latex");
+                std::printf("parser: %s\n", opt.latex ? "latex" : "fex");
             }
-            else if (cmd == "latex")
+            else if (cmd == "inline" || cmd == "display")
             {
-                opt.latex = true;
-                std::printf("parser: latex\n");
+                opt.inline_style = (cmd == "inline");
+                std::printf("style: %s\n", opt.inline_style ? "inline (Text)" : "display");
             }
-            else if (cmd == "inline")
+            else if (cmd == "dark" || cmd == "light")
             {
-                opt.inline_style = true;
-                std::printf("style: inline (Text)\n");
-            }
-            else if (cmd == "display")
-            {
-                opt.inline_style = false;
-                std::printf("style: display\n");
-            }
-            else if (cmd == "dark")
-            {
-                opt.render.fg = {0xF4, 0xF4, 0xF5, 0xFF};
-                opt.render.bg = {0x18, 0x18, 0x1B, 0xFF};
-                std::printf("theme: dark\n");
-            }
-            else if (cmd == "light")
-            {
-                opt.render.fg = {0x11, 0x11, 0x11, 0xFF};
-                opt.render.bg = {0xFF, 0xFF, 0xFF, 0xFF};
-                std::printf("theme: light\n");
+                const bool dark = (cmd == "dark");
+                opt.render.fg = dark ? ColorRGBA{0xF4, 0xF4, 0xF5, 0xFF} : ColorRGBA{0x11, 0x11, 0x11, 0xFF};
+                opt.render.bg = dark ? ColorRGBA{0x18, 0x18, 0x1B, 0xFF} : ColorRGBA{0xFF, 0xFF, 0xFF, 0xFF};
+                std::printf("theme: %s\n", dark ? "dark" : "light");
             }
             else if (cmd == "transparent")
             {
@@ -264,29 +271,11 @@ int run_repl(MathFont& font, ReplOptions opt)
             }
             else if (cmd == "size")
             {
-                const float px = std::strtof(rest.c_str(), nullptr);
-                if (px > 0.0f)
-                {
-                    opt.render.font_size_px = px;
-                    std::printf("font size: %.1f px\n", static_cast<double>(px));
-                }
-                else
-                {
-                    std::printf("usage: :size <px>\n");
-                }
+                set_px_option("font size", opt.render.font_size_px, /*allow_zero=*/false, ":size <px>");
             }
             else if (cmd == "pad")
             {
-                const float px = std::strtof(rest.c_str(), nullptr);
-                if (px >= 0.0f)
-                {
-                    opt.render.padding_px = px;
-                    std::printf("padding: %.1f px\n", static_cast<double>(px));
-                }
-                else
-                {
-                    std::printf("usage: :pad <px>\n");
-                }
+                set_px_option("padding", opt.render.padding_px, /*allow_zero=*/true, ":pad <px>");
             }
             else if (cmd == "backend")
             {
@@ -327,86 +316,68 @@ int run_repl(MathFont& font, ReplOptions opt)
             }
             else if (cmd == "ast")
             {
-                std::printf("%s\n", has_last ? last_ast.c_str() : "no equation yet");
-            }
-            else if (cmd == "svg")
-            {
-                if (!has_last)
+                if (require_last())
                 {
-                    std::printf("no equation yet\n");
+                    std::printf("%s\n", last_ast.c_str());
                 }
-                else if (rest.empty())
+            }
+            else if (cmd == "svg" || cmd == "w")
+            {
+                if (!require_last())
                 {
-                    std::printf("usage: :svg <path>\n");
+                    continue;
+                }
+                if (rest.empty())
+                {
+                    std::printf("usage: :%s <path>\n", cmd.c_str());
                 }
                 else
                 {
-                    save_last("svg", rest, {});
-                }
-            }
-            else if (cmd == "w")
-            {
-                if (!has_last)
-                {
-                    std::printf("no equation yet\n");
-                }
-                else if (rest.empty())
-                {
-                    std::printf("usage: :w <path>\n");
-                }
-                else
-                {
-                    const std::string chosen = ends_with_ci(rest, ".svg") ? "svg" : opt.backend;
+                    const std::string chosen = (cmd == "svg" || ends_with_ci(rest, ".svg")) ? "svg" : opt.backend;
                     save_last(chosen, rest, {});
                 }
             }
             else if (cmd == "sizes")
             {
-                if (!has_last)
+                if (!require_last())
                 {
-                    std::printf("no equation yet\n");
+                    continue;
+                }
+                std::istringstream ss(rest);
+                std::string sizes_arg;
+                std::string base_path;
+                ss >> sizes_arg >> base_path;
+                const auto sizes = parse_sizes_list(sizes_arg);
+                if (sizes.empty() || base_path.empty())
+                {
+                    std::printf("usage: :sizes <a,b,c> <path>\n");
                 }
                 else
                 {
-                    std::istringstream ss(rest);
-                    std::string sizes_arg;
-                    std::string base_path;
-                    ss >> sizes_arg >> base_path;
-                    const auto sizes = parse_sizes_list(sizes_arg);
-                    if (sizes.empty() || base_path.empty())
-                    {
-                        std::printf("usage: :sizes <a,b,c> <path>\n");
-                    }
-                    else
-                    {
-                        save_last(opt.backend, base_path, sizes);
-                    }
+                    save_last(opt.backend, base_path, sizes);
                 }
             }
             else if (cmd == "bench")
             {
-                if (!has_last)
+                if (!require_last())
                 {
-                    std::printf("no equation yet\n");
+                    continue;
                 }
-                else
+                int n = 1000;
+                if (!rest.empty())
                 {
-                    int n = 1000;
-                    if (!rest.empty())
+                    const long parsed_n = std::strtol(rest.c_str(), nullptr, 10);
+                    if (parsed_n > 0)
                     {
-                        const long parsed_n = std::strtol(rest.c_str(), nullptr, 10);
-                        if (parsed_n > 0)
-                        {
-                            n = static_cast<int>(parsed_n);
-                        }
+                        n = static_cast<int>(parsed_n);
                     }
-#ifdef FEX_WITH_VULKAN
-                    run_equation_benchmark(last_expr, last_was_latex, font, make_layout_opts(), opt.render, last_dl, n,
-                                           &vk, opt.validate);
-#else
-                    run_equation_benchmark(last_expr, last_was_latex, font, make_layout_opts(), opt.render, last_dl, n);
-#endif
                 }
+#ifdef FEX_WITH_VULKAN
+                run_equation_benchmark(last_expr, last_was_latex, font, make_layout_opts(), opt.render, last_dl, n, &vk,
+                                       opt.validate);
+#else
+                run_equation_benchmark(last_expr, last_was_latex, font, make_layout_opts(), opt.render, last_dl, n);
+#endif
             }
             else
             {

@@ -3,460 +3,198 @@
 #include "font.hpp"
 #include "parse.hpp"
 
-#include <cstring>
-
 namespace fex
 {
+namespace
+{
+
+struct VariantBases
+{
+    uint32_t upper = 0;
+    uint32_t lower = 0;
+    uint32_t digit = 0;
+    uint32_t greek_upper = 0;
+    uint32_t greek_lower = 0;
+};
+
+struct CodepointHole
+{
+    MathVariant variant;
+    uint32_t src;
+    uint32_t dst;
+};
+
+// clang-format off
+constexpr VariantBases kVariantBases[] = {
+    {},                                               // Auto
+    {},                                               // Normal
+    {0x1D434u, 0x1D44Eu, 0x00000u, 0x1D6E2u, 0x1D6FCu}, // Italic
+    {0x1D400u, 0x1D41Au, 0x1D7CEu, 0x1D6A8u, 0x1D6C2u}, // Bold
+    {0x1D468u, 0x1D482u, 0x00000u, 0x1D71Cu, 0x1D736u}, // BoldItalic
+    {0x1D538u, 0x1D552u, 0x1D7D8u, 0x00000u, 0x00000u}, // Blackboard
+    {0x1D49Cu, 0x1D4B6u, 0x00000u, 0x00000u, 0x00000u}, // Calligraphic
+    {0x1D504u, 0x1D51Eu, 0x00000u, 0x00000u, 0x00000u}, // Fraktur
+    {0x1D670u, 0x1D68Au, 0x1D7F6u, 0x00000u, 0x00000u}, // Monospace
+    {0x1D5A0u, 0x1D5BAu, 0x1D7E2u, 0x00000u, 0x00000u}, // Sans
+};
+
+constexpr CodepointHole kCodepointHoles[] = {
+    // Italic BMP hole + Greek/partial variants
+    {MathVariant::Italic, 'h',    0x210Eu}, {MathVariant::Italic, 0x2202, 0x1D715u},
+    {MathVariant::Italic, 0x03F5, 0x1D716u}, {MathVariant::Italic, 0x03D1, 0x1D717u},
+    {MathVariant::Italic, 0x03F0, 0x1D718u}, {MathVariant::Italic, 0x03D5, 0x1D719u},
+    {MathVariant::Italic, 0x03F1, 0x1D71Au}, {MathVariant::Italic, 0x03D6, 0x1D71Bu},
+    // Bold nabla/partial
+    {MathVariant::Bold, 0x2207, 0x1D6C1u}, {MathVariant::Bold, 0x2202, 0x1D6DBu},
+    // Blackboard BMP holes
+    {MathVariant::Blackboard, 'C', 0x2102u}, {MathVariant::Blackboard, 'H', 0x210Du},
+    {MathVariant::Blackboard, 'N', 0x2115u}, {MathVariant::Blackboard, 'P', 0x2119u},
+    {MathVariant::Blackboard, 'Q', 0x211Au}, {MathVariant::Blackboard, 'R', 0x211Du},
+    {MathVariant::Blackboard, 'Z', 0x2124u},
+    // Calligraphic BMP holes
+    {MathVariant::Calligraphic, 'B', 0x212Cu}, {MathVariant::Calligraphic, 'E', 0x2130u},
+    {MathVariant::Calligraphic, 'F', 0x2131u}, {MathVariant::Calligraphic, 'H', 0x210Bu},
+    {MathVariant::Calligraphic, 'I', 0x2110u}, {MathVariant::Calligraphic, 'L', 0x2112u},
+    {MathVariant::Calligraphic, 'M', 0x2133u}, {MathVariant::Calligraphic, 'R', 0x211Bu},
+    {MathVariant::Calligraphic, 'e', 0x212Fu}, {MathVariant::Calligraphic, 'g', 0x210Au},
+    {MathVariant::Calligraphic, 'o', 0x2134u},
+    // Fraktur BMP holes
+    {MathVariant::Fraktur, 'C', 0x212Du}, {MathVariant::Fraktur, 'H', 0x210Cu},
+    {MathVariant::Fraktur, 'I', 0x2111u}, {MathVariant::Fraktur, 'R', 0x211Cu},
+    {MathVariant::Fraktur, 'Z', 0x2128u},
+};
+// clang-format on
+
+} // namespace
 
 uint32_t map_math_codepoint(uint32_t cp, MathVariant variant)
 {
-    auto is_upper = [](uint32_t c)
-    {
-        return c >= 'A' && c <= 'Z';
-    };
-    auto is_lower = [](uint32_t c)
-    {
-        return c >= 'a' && c <= 'z';
-    };
-    auto is_digit = [](uint32_t c)
-    {
-        return c >= '0' && c <= '9';
-    };
-    auto is_greek_upper = [](uint32_t c)
-    {
-        return c >= 0x0391 && c <= 0x03A9;
-    };
-    auto is_greek_lower = [](uint32_t c)
-    {
-        return c >= 0x03B1 && c <= 0x03C9;
-    };
+    const bool is_upper = cp >= 'A' && cp <= 'Z';
+    const bool is_lower = cp >= 'a' && cp <= 'z';
+    const bool is_digit = cp >= '0' && cp <= '9';
+    const bool is_greek_upper = cp >= 0x0391 && cp <= 0x03A9;
+    const bool is_greek_lower = cp >= 0x03B1 && cp <= 0x03C9;
 
     if (variant == MathVariant::Auto)
     {
-        if (is_upper(cp) || is_lower(cp) || is_greek_lower(cp))
-        {
-            variant = MathVariant::Italic;
-        }
-        else if (cp == 0x03F5 || cp == 0x03D1 || cp == 0x03D5 || cp == 0x03F0 || cp == 0x03F1 || cp == 0x03D6)
-        {
-            variant = MathVariant::Italic;
-        }
-        else
-        {
-            variant = MathVariant::Normal;
-        }
+        const bool greek_var =
+            cp == 0x03F5 || cp == 0x03D1 || cp == 0x03D5 || cp == 0x03F0 || cp == 0x03F1 || cp == 0x03D6;
+        variant = (is_upper || is_lower || is_greek_lower || greek_var) ? MathVariant::Italic : MathVariant::Normal;
     }
 
-    switch (variant)
+    const size_t idx = static_cast<size_t>(variant);
+    if (variant == MathVariant::Normal || idx >= sizeof(kVariantBases) / sizeof(kVariantBases[0]))
     {
-    case MathVariant::Auto:
-    case MathVariant::Normal:
-        return cp;
-
-    case MathVariant::Italic:
-        if (is_upper(cp))
-        {
-            return 0x1D434u + (cp - 'A');
-        }
-        if (cp == 'h')
-        {
-            return 0x210Eu; // Planck constant (BMP hole)
-        }
-        if (is_lower(cp))
-        {
-            return 0x1D44Eu + (cp - 'a');
-        }
-        if (is_greek_upper(cp))
-        {
-            return 0x1D6E2u + (cp - 0x0391u);
-        }
-        if (is_greek_lower(cp))
-        {
-            return 0x1D6FCu + (cp - 0x03B1u);
-        }
-        if (cp == 0x2202)
-        {
-            return 0x1D715u; // partial
-        }
-        if (cp == 0x03F5)
-        {
-            return 0x1D716u; // varepsilon
-        }
-        if (cp == 0x03D1)
-        {
-            return 0x1D717u; // vartheta
-        }
-        if (cp == 0x03F0)
-        {
-            return 0x1D718u; // varkappa
-        }
-        if (cp == 0x03D5)
-        {
-            return 0x1D719u; // varphi
-        }
-        if (cp == 0x03F1)
-        {
-            return 0x1D71Au; // varrho
-        }
-        if (cp == 0x03D6)
-        {
-            return 0x1D71Bu; // varpi
-        }
-        return cp;
-
-    case MathVariant::Bold:
-        if (is_upper(cp))
-        {
-            return 0x1D400u + (cp - 'A');
-        }
-        if (is_lower(cp))
-        {
-            return 0x1D41Au + (cp - 'a');
-        }
-        if (is_digit(cp))
-        {
-            return 0x1D7CEu + (cp - '0');
-        }
-        if (is_greek_upper(cp))
-        {
-            return 0x1D6A8u + (cp - 0x0391u);
-        }
-        if (is_greek_lower(cp))
-        {
-            return 0x1D6C2u + (cp - 0x03B1u);
-        }
-        if (cp == 0x2207)
-        {
-            return 0x1D6C1u;
-        }
-        if (cp == 0x2202)
-        {
-            return 0x1D6DBu;
-        }
-        return cp;
-
-    case MathVariant::BoldItalic:
-        if (is_upper(cp))
-        {
-            return 0x1D468u + (cp - 'A');
-        }
-        if (is_lower(cp))
-        {
-            return 0x1D482u + (cp - 'a');
-        }
-        if (is_greek_upper(cp))
-        {
-            return 0x1D71Cu + (cp - 0x0391u);
-        }
-        if (is_greek_lower(cp))
-        {
-            return 0x1D736u + (cp - 0x03B1u);
-        }
-        return cp;
-
-    case MathVariant::Blackboard:
-        switch (cp)
-        {
-        case 'C':
-            return 0x2102u;
-        case 'H':
-            return 0x210Du;
-        case 'N':
-            return 0x2115u;
-        case 'P':
-            return 0x2119u;
-        case 'Q':
-            return 0x211Au;
-        case 'R':
-            return 0x211Du;
-        case 'Z':
-            return 0x2124u;
-        default:
-            break;
-        }
-        if (is_upper(cp))
-        {
-            return 0x1D538u + (cp - 'A');
-        }
-        if (is_lower(cp))
-        {
-            return 0x1D552u + (cp - 'a');
-        }
-        if (is_digit(cp))
-        {
-            return 0x1D7D8u + (cp - '0');
-        }
-        return cp;
-
-    case MathVariant::Calligraphic:
-        switch (cp)
-        {
-        case 'B':
-            return 0x212Cu;
-        case 'E':
-            return 0x2130u;
-        case 'F':
-            return 0x2131u;
-        case 'H':
-            return 0x210Bu;
-        case 'I':
-            return 0x2110u;
-        case 'L':
-            return 0x2112u;
-        case 'M':
-            return 0x2133u;
-        case 'R':
-            return 0x211Bu;
-        case 'e':
-            return 0x212Fu;
-        case 'g':
-            return 0x210Au;
-        case 'o':
-            return 0x2134u;
-        default:
-            break;
-        }
-        if (is_upper(cp))
-        {
-            return 0x1D49Cu + (cp - 'A');
-        }
-        if (is_lower(cp))
-        {
-            return 0x1D4B6u + (cp - 'a');
-        }
-        return cp;
-
-    case MathVariant::Fraktur:
-        switch (cp)
-        {
-        case 'C':
-            return 0x212Du;
-        case 'H':
-            return 0x210Cu;
-        case 'I':
-            return 0x2111u;
-        case 'R':
-            return 0x211Cu;
-        case 'Z':
-            return 0x2128u;
-        default:
-            break;
-        }
-        if (is_upper(cp))
-        {
-            return 0x1D504u + (cp - 'A');
-        }
-        if (is_lower(cp))
-        {
-            return 0x1D51Eu + (cp - 'a');
-        }
-        return cp;
-
-    case MathVariant::Monospace:
-        if (is_upper(cp))
-        {
-            return 0x1D670u + (cp - 'A');
-        }
-        if (is_lower(cp))
-        {
-            return 0x1D68Au + (cp - 'a');
-        }
-        if (is_digit(cp))
-        {
-            return 0x1D7F6u + (cp - '0');
-        }
-        return cp;
-
-    case MathVariant::Sans:
-        if (is_upper(cp))
-        {
-            return 0x1D5A0u + (cp - 'A');
-        }
-        if (is_lower(cp))
-        {
-            return 0x1D5BAu + (cp - 'a');
-        }
-        if (is_digit(cp))
-        {
-            return 0x1D7E2u + (cp - '0');
-        }
         return cp;
     }
 
+    for (const auto& h : kCodepointHoles)
+    {
+        if (h.variant == variant && h.src == cp)
+        {
+            return h.dst;
+        }
+    }
+
+    const VariantBases& b = kVariantBases[idx];
+    if (is_upper && b.upper)
+    {
+        return b.upper + (cp - 'A');
+    }
+    if (is_lower && b.lower)
+    {
+        return b.lower + (cp - 'a');
+    }
+    if (is_digit && b.digit)
+    {
+        return b.digit + (cp - '0');
+    }
+    if (is_greek_upper && b.greek_upper)
+    {
+        return b.greek_upper + (cp - 0x0391u);
+    }
+    if (is_greek_lower && b.greek_lower)
+    {
+        return b.greek_lower + (cp - 0x03B1u);
+    }
     return cp;
 }
 
 namespace detail
 {
-
 namespace
 {
+
+using AC = AtomClass;
+using MV = MathVariant;
+
+// clang-format off
 constexpr SymbolInfo kSymbols[] = {
     // Lowercase Greek
-    {"alpha", 0x03B1, AtomClass::Ord, MathVariant::Auto, false},
-    {"beta", 0x03B2, AtomClass::Ord, MathVariant::Auto, false},
-    {"gamma", 0x03B3, AtomClass::Ord, MathVariant::Auto, false},
-    {"delta", 0x03B4, AtomClass::Ord, MathVariant::Auto, false},
-    {"epsilon", 0x03F5, AtomClass::Ord, MathVariant::Auto, false},
-    {"varepsilon", 0x03B5, AtomClass::Ord, MathVariant::Auto, false},
-    {"eps", 0x03F5, AtomClass::Ord, MathVariant::Auto, false},
-    {"zeta", 0x03B6, AtomClass::Ord, MathVariant::Auto, false},
-    {"eta", 0x03B7, AtomClass::Ord, MathVariant::Auto, false},
-    {"theta", 0x03B8, AtomClass::Ord, MathVariant::Auto, false},
-    {"vartheta", 0x03D1, AtomClass::Ord, MathVariant::Auto, false},
-    {"iota", 0x03B9, AtomClass::Ord, MathVariant::Auto, false},
-    {"kappa", 0x03BA, AtomClass::Ord, MathVariant::Auto, false},
-    {"lambda", 0x03BB, AtomClass::Ord, MathVariant::Auto, false},
-    {"mu", 0x03BC, AtomClass::Ord, MathVariant::Auto, false},
-    {"nu", 0x03BD, AtomClass::Ord, MathVariant::Auto, false},
-    {"xi", 0x03BE, AtomClass::Ord, MathVariant::Auto, false},
-    {"omicron", 0x03BF, AtomClass::Ord, MathVariant::Auto, false},
-    {"pi", 0x03C0, AtomClass::Ord, MathVariant::Auto, false},
-    {"varpi", 0x03D6, AtomClass::Ord, MathVariant::Auto, false},
-    {"rho", 0x03C1, AtomClass::Ord, MathVariant::Auto, false},
-    {"varrho", 0x03F1, AtomClass::Ord, MathVariant::Auto, false},
-    {"sigma", 0x03C3, AtomClass::Ord, MathVariant::Auto, false},
-    {"varsigma", 0x03C2, AtomClass::Ord, MathVariant::Auto, false},
-    {"tau", 0x03C4, AtomClass::Ord, MathVariant::Auto, false},
-    {"upsilon", 0x03C5, AtomClass::Ord, MathVariant::Auto, false},
-    {"phi", 0x03D5, AtomClass::Ord, MathVariant::Auto, false},
-    {"varphi", 0x03C6, AtomClass::Ord, MathVariant::Auto, false},
-    {"chi", 0x03C7, AtomClass::Ord, MathVariant::Auto, false},
-    {"psi", 0x03C8, AtomClass::Ord, MathVariant::Auto, false},
-    {"omega", 0x03C9, AtomClass::Ord, MathVariant::Auto, false},
-
+    {"alpha", 0x03B1, AC::Ord, MV::Auto},   {"beta", 0x03B2, AC::Ord, MV::Auto},
+    {"gamma", 0x03B3, AC::Ord, MV::Auto},   {"delta", 0x03B4, AC::Ord, MV::Auto},
+    {"epsilon", 0x03F5, AC::Ord, MV::Auto}, {"varepsilon", 0x03B5, AC::Ord, MV::Auto},
+    {"eps", 0x03F5, AC::Ord, MV::Auto},     {"zeta", 0x03B6, AC::Ord, MV::Auto},
+    {"eta", 0x03B7, AC::Ord, MV::Auto},     {"theta", 0x03B8, AC::Ord, MV::Auto},
+    {"vartheta", 0x03D1, AC::Ord, MV::Auto},{"iota", 0x03B9, AC::Ord, MV::Auto},
+    {"kappa", 0x03BA, AC::Ord, MV::Auto},   {"lambda", 0x03BB, AC::Ord, MV::Auto},
+    {"mu", 0x03BC, AC::Ord, MV::Auto},      {"nu", 0x03BD, AC::Ord, MV::Auto},
+    {"xi", 0x03BE, AC::Ord, MV::Auto},      {"omicron", 0x03BF, AC::Ord, MV::Auto},
+    {"pi", 0x03C0, AC::Ord, MV::Auto},      {"varpi", 0x03D6, AC::Ord, MV::Auto},
+    {"rho", 0x03C1, AC::Ord, MV::Auto},     {"varrho", 0x03F1, AC::Ord, MV::Auto},
+    {"sigma", 0x03C3, AC::Ord, MV::Auto},   {"varsigma", 0x03C2, AC::Ord, MV::Auto},
+    {"tau", 0x03C4, AC::Ord, MV::Auto},     {"upsilon", 0x03C5, AC::Ord, MV::Auto},
+    {"phi", 0x03D5, AC::Ord, MV::Auto},     {"varphi", 0x03C6, AC::Ord, MV::Auto},
+    {"chi", 0x03C7, AC::Ord, MV::Auto},     {"psi", 0x03C8, AC::Ord, MV::Auto},
+    {"omega", 0x03C9, AC::Ord, MV::Auto},
     // Uppercase Greek
-    {"Alpha", 0x0391, AtomClass::Ord, MathVariant::Normal, false},
-    {"Beta", 0x0392, AtomClass::Ord, MathVariant::Normal, false},
-    {"Gamma", 0x0393, AtomClass::Ord, MathVariant::Normal, false},
-    {"Delta", 0x0394, AtomClass::Ord, MathVariant::Normal, false},
-    {"Epsilon", 0x0395, AtomClass::Ord, MathVariant::Normal, false},
-    {"Zeta", 0x0396, AtomClass::Ord, MathVariant::Normal, false},
-    {"Eta", 0x0397, AtomClass::Ord, MathVariant::Normal, false},
-    {"Theta", 0x0398, AtomClass::Ord, MathVariant::Normal, false},
-    {"Iota", 0x0399, AtomClass::Ord, MathVariant::Normal, false},
-    {"Kappa", 0x039A, AtomClass::Ord, MathVariant::Normal, false},
-    {"Lambda", 0x039B, AtomClass::Ord, MathVariant::Normal, false},
-    {"Mu", 0x039C, AtomClass::Ord, MathVariant::Normal, false},
-    {"Nu", 0x039D, AtomClass::Ord, MathVariant::Normal, false},
-    {"Xi", 0x039E, AtomClass::Ord, MathVariant::Normal, false},
-    {"Omicron", 0x039F, AtomClass::Ord, MathVariant::Normal, false},
-    {"Pi", 0x03A0, AtomClass::Ord, MathVariant::Normal, false},
-    {"Rho", 0x03A1, AtomClass::Ord, MathVariant::Normal, false},
-    {"Sigma", 0x03A3, AtomClass::Ord, MathVariant::Normal, false},
-    {"Tau", 0x03A4, AtomClass::Ord, MathVariant::Normal, false},
-    {"Upsilon", 0x03A5, AtomClass::Ord, MathVariant::Normal, false},
-    {"Phi", 0x03A6, AtomClass::Ord, MathVariant::Normal, false},
-    {"Chi", 0x03A7, AtomClass::Ord, MathVariant::Normal, false},
-    {"Psi", 0x03A8, AtomClass::Ord, MathVariant::Normal, false},
-    {"Omega", 0x03A9, AtomClass::Ord, MathVariant::Normal, false},
-
+    {"Alpha", 0x0391},   {"Beta", 0x0392},    {"Gamma", 0x0393},   {"Delta", 0x0394},
+    {"Epsilon", 0x0395}, {"Zeta", 0x0396},    {"Eta", 0x0397},     {"Theta", 0x0398},
+    {"Iota", 0x0399},    {"Kappa", 0x039A},   {"Lambda", 0x039B},  {"Mu", 0x039C},
+    {"Nu", 0x039D},      {"Xi", 0x039E},      {"Omicron", 0x039F}, {"Pi", 0x03A0},
+    {"Rho", 0x03A1},     {"Sigma", 0x03A3},   {"Tau", 0x03A4},     {"Upsilon", 0x03A5},
+    {"Phi", 0x03A6},     {"Chi", 0x03A7},     {"Psi", 0x03A8},     {"Omega", 0x03A9},
     // Big operators
-    {"sum", 0x2211, AtomClass::Op, MathVariant::Normal, true},
-    {"prod", 0x220F, AtomClass::Op, MathVariant::Normal, true},
-    {"coprod", 0x2210, AtomClass::Op, MathVariant::Normal, true},
-    {"int", 0x222B, AtomClass::Op, MathVariant::Normal, true},
-    {"iint", 0x222C, AtomClass::Op, MathVariant::Normal, true},
-    {"iiint", 0x222D, AtomClass::Op, MathVariant::Normal, true},
-    {"oint", 0x222E, AtomClass::Op, MathVariant::Normal, true},
-    {"bigcup", 0x22C3, AtomClass::Op, MathVariant::Normal, true},
-    {"bigcap", 0x22C2, AtomClass::Op, MathVariant::Normal, true},
-    {"bigoplus", 0x2A01, AtomClass::Op, MathVariant::Normal, true},
-    {"bigotimes", 0x2A02, AtomClass::Op, MathVariant::Normal, true},
-    {"bigvee", 0x22C1, AtomClass::Op, MathVariant::Normal, true},
-    {"bigwedge", 0x22C0, AtomClass::Op, MathVariant::Normal, true},
-
+    {"sum", 0x2211, AC::Op, MV::Normal, true},       {"prod", 0x220F, AC::Op, MV::Normal, true},
+    {"coprod", 0x2210, AC::Op, MV::Normal, true},    {"int", 0x222B, AC::Op, MV::Normal, true},
+    {"iint", 0x222C, AC::Op, MV::Normal, true},      {"iiint", 0x222D, AC::Op, MV::Normal, true},
+    {"oint", 0x222E, AC::Op, MV::Normal, true},      {"bigcup", 0x22C3, AC::Op, MV::Normal, true},
+    {"bigcap", 0x22C2, AC::Op, MV::Normal, true},    {"bigoplus", 0x2A01, AC::Op, MV::Normal, true},
+    {"bigotimes", 0x2A02, AC::Op, MV::Normal, true}, {"bigvee", 0x22C1, AC::Op, MV::Normal, true},
+    {"bigwedge", 0x22C0, AC::Op, MV::Normal, true},
     // Binary ops
-    {"pm", 0x00B1, AtomClass::Bin, MathVariant::Normal, false},
-    {"mp", 0x2213, AtomClass::Bin, MathVariant::Normal, false},
-    {"times", 0x00D7, AtomClass::Bin, MathVariant::Normal, false},
-    {"div", 0x00F7, AtomClass::Bin, MathVariant::Normal, false},
-    {"cdot", 0x22C5, AtomClass::Bin, MathVariant::Normal, false},
-    {"ast", 0x2217, AtomClass::Bin, MathVariant::Normal, false},
-    {"star", 0x22C6, AtomClass::Bin, MathVariant::Normal, false},
-    {"circ", 0x2218, AtomClass::Bin, MathVariant::Normal, false},
-    {"bullet", 0x2219, AtomClass::Bin, MathVariant::Normal, false},
-    {"oplus", 0x2295, AtomClass::Bin, MathVariant::Normal, false},
-    {"ominus", 0x2296, AtomClass::Bin, MathVariant::Normal, false},
-    {"otimes", 0x2297, AtomClass::Bin, MathVariant::Normal, false},
-    {"cup", 0x222A, AtomClass::Bin, MathVariant::Normal, false},
-    {"cap", 0x2229, AtomClass::Bin, MathVariant::Normal, false},
-    {"setminus", 0x2216, AtomClass::Bin, MathVariant::Normal, false},
-    {"wedge", 0x2227, AtomClass::Bin, MathVariant::Normal, false},
-    {"vee", 0x2228, AtomClass::Bin, MathVariant::Normal, false},
-
+    {"pm", 0x00B1, AC::Bin},       {"mp", 0x2213, AC::Bin},     {"times", 0x00D7, AC::Bin},
+    {"div", 0x00F7, AC::Bin},      {"cdot", 0x22C5, AC::Bin},   {"ast", 0x2217, AC::Bin},
+    {"star", 0x22C6, AC::Bin},     {"circ", 0x2218, AC::Bin},   {"bullet", 0x2219, AC::Bin},
+    {"oplus", 0x2295, AC::Bin},    {"ominus", 0x2296, AC::Bin}, {"otimes", 0x2297, AC::Bin},
+    {"cup", 0x222A, AC::Bin},      {"cap", 0x2229, AC::Bin},    {"setminus", 0x2216, AC::Bin},
+    {"wedge", 0x2227, AC::Bin},    {"vee", 0x2228, AC::Bin},    {"land", 0x2227, AC::Bin},
+    {"lor", 0x2228, AC::Bin},      {"cross", 0x00D7, AC::Bin},  {"xor", 0x2295, AC::Bin},
     // Relations
-    {"le", 0x2264, AtomClass::Rel, MathVariant::Normal, false},
-    {"leq", 0x2264, AtomClass::Rel, MathVariant::Normal, false},
-    {"ge", 0x2265, AtomClass::Rel, MathVariant::Normal, false},
-    {"geq", 0x2265, AtomClass::Rel, MathVariant::Normal, false},
-    {"ne", 0x2260, AtomClass::Rel, MathVariant::Normal, false},
-    {"neq", 0x2260, AtomClass::Rel, MathVariant::Normal, false},
-    {"approx", 0x2248, AtomClass::Rel, MathVariant::Normal, false},
-    {"equiv", 0x2261, AtomClass::Rel, MathVariant::Normal, false},
-    {"sim", 0x223C, AtomClass::Rel, MathVariant::Normal, false},
-    {"simeq", 0x2243, AtomClass::Rel, MathVariant::Normal, false},
-    {"cong", 0x2245, AtomClass::Rel, MathVariant::Normal, false},
-    {"propto", 0x221D, AtomClass::Rel, MathVariant::Normal, false},
-    {"in", 0x2208, AtomClass::Rel, MathVariant::Normal, false},
-    {"notin", 0x2209, AtomClass::Rel, MathVariant::Normal, false},
-    {"ni", 0x220B, AtomClass::Rel, MathVariant::Normal, false},
-    {"subset", 0x2282, AtomClass::Rel, MathVariant::Normal, false},
-    {"subseteq", 0x2286, AtomClass::Rel, MathVariant::Normal, false},
-    {"supset", 0x2283, AtomClass::Rel, MathVariant::Normal, false},
-    {"supseteq", 0x2287, AtomClass::Rel, MathVariant::Normal, false},
-    {"perp", 0x22A5, AtomClass::Rel, MathVariant::Normal, false},
-    {"parallel", 0x2225, AtomClass::Rel, MathVariant::Normal, false},
-    {"mid", 0x2223, AtomClass::Rel, MathVariant::Normal, false},
-    {"ll", 0x226A, AtomClass::Rel, MathVariant::Normal, false},
-    {"gg", 0x226B, AtomClass::Rel, MathVariant::Normal, false},
-
+    {"le", 0x2264, AC::Rel},       {"leq", 0x2264, AC::Rel},    {"ge", 0x2265, AC::Rel},
+    {"geq", 0x2265, AC::Rel},      {"ne", 0x2260, AC::Rel},     {"neq", 0x2260, AC::Rel},
+    {"approx", 0x2248, AC::Rel},   {"equiv", 0x2261, AC::Rel},  {"sim", 0x223C, AC::Rel},
+    {"simeq", 0x2243, AC::Rel},    {"cong", 0x2245, AC::Rel},   {"propto", 0x221D, AC::Rel},
+    {"in", 0x2208, AC::Rel},       {"notin", 0x2209, AC::Rel},  {"ni", 0x220B, AC::Rel},
+    {"subset", 0x2282, AC::Rel},   {"subseteq", 0x2286, AC::Rel}, {"supset", 0x2283, AC::Rel},
+    {"supseteq", 0x2287, AC::Rel}, {"perp", 0x22A5, AC::Rel},   {"parallel", 0x2225, AC::Rel},
+    {"mid", 0x2223, AC::Rel},      {"ll", 0x226A, AC::Rel},     {"gg", 0x226B, AC::Rel},
     // Arrows
-    {"to", 0x2192, AtomClass::Rel, MathVariant::Normal, false},
-    {"rightarrow", 0x2192, AtomClass::Rel, MathVariant::Normal, false},
-    {"leftarrow", 0x2190, AtomClass::Rel, MathVariant::Normal, false},
-    {"gets", 0x2190, AtomClass::Rel, MathVariant::Normal, false},
-    {"leftrightarrow", 0x2194, AtomClass::Rel, MathVariant::Normal, false},
-    {"Rightarrow", 0x21D2, AtomClass::Rel, MathVariant::Normal, false},
-    {"Leftarrow", 0x21D0, AtomClass::Rel, MathVariant::Normal, false},
-    {"Leftrightarrow", 0x21D4, AtomClass::Rel, MathVariant::Normal, false},
-    {"iff", 0x21D4, AtomClass::Rel, MathVariant::Normal, false},
-    {"implies", 0x21D2, AtomClass::Rel, MathVariant::Normal, false},
-    {"mapsto", 0x21A6, AtomClass::Rel, MathVariant::Normal, false},
-    {"uparrow", 0x2191, AtomClass::Rel, MathVariant::Normal, false},
-    {"downarrow", 0x2193, AtomClass::Rel, MathVariant::Normal, false},
-
+    {"to", 0x2192, AC::Rel},             {"rightarrow", 0x2192, AC::Rel},
+    {"leftarrow", 0x2190, AC::Rel},      {"gets", 0x2190, AC::Rel},
+    {"leftrightarrow", 0x2194, AC::Rel}, {"Rightarrow", 0x21D2, AC::Rel},
+    {"Leftarrow", 0x21D0, AC::Rel},      {"Leftrightarrow", 0x21D4, AC::Rel},
+    {"iff", 0x21D4, AC::Rel},            {"implies", 0x21D2, AC::Rel},
+    {"mapsto", 0x21A6, AC::Rel},         {"uparrow", 0x2191, AC::Rel},
+    {"downarrow", 0x2193, AC::Rel},
     // Misc symbols
-    {"infty", 0x221E, AtomClass::Ord, MathVariant::Normal, false},
-    {"inf", 0x221E, AtomClass::Ord, MathVariant::Normal, false},
-    {"oo", 0x221E, AtomClass::Ord, MathVariant::Normal, false},
-    {"partial", 0x2202, AtomClass::Ord, MathVariant::Normal, false},
-    {"nabla", 0x2207, AtomClass::Ord, MathVariant::Normal, false},
-    {"forall", 0x2200, AtomClass::Ord, MathVariant::Normal, false},
-    {"exists", 0x2203, AtomClass::Ord, MathVariant::Normal, false},
-    {"nexists", 0x2204, AtomClass::Ord, MathVariant::Normal, false},
-    {"neg", 0x00AC, AtomClass::Ord, MathVariant::Normal, false},
-    {"emptyset", 0x2205, AtomClass::Ord, MathVariant::Normal, false},
-    {"varnothing", 0x2205, AtomClass::Ord, MathVariant::Normal, false},
-    {"ell", 0x2113, AtomClass::Ord, MathVariant::Normal, false},
-    {"hbar", 0x210F, AtomClass::Ord, MathVariant::Normal, false},
-    {"aleph", 0x2135, AtomClass::Ord, MathVariant::Normal, false},
-    {"cdots", 0x22EF, AtomClass::Inner, MathVariant::Normal, false},
-    {"ldots", 0x2026, AtomClass::Inner, MathVariant::Normal, false},
-    {"dots", 0x2026, AtomClass::Inner, MathVariant::Normal, false},
-    {"vdots", 0x22EE, AtomClass::Ord, MathVariant::Normal, false},
-    {"ddots", 0x22F1, AtomClass::Inner, MathVariant::Normal, false},
-    {"prime", 0x2032, AtomClass::Ord, MathVariant::Normal, false},
-    {"angle", 0x2220, AtomClass::Ord, MathVariant::Normal, false},
-    {"degree", 0x00B0, AtomClass::Ord, MathVariant::Normal, false},
-    {"land", 0x2227, AtomClass::Bin, MathVariant::Normal, false},
-    {"lor", 0x2228, AtomClass::Bin, MathVariant::Normal, false},
-    {"lnot", 0x00AC, AtomClass::Ord, MathVariant::Normal, false},
-    {"del", 0x2202, AtomClass::Ord, MathVariant::Normal, false},
-    {"grad", 0x2207, AtomClass::Ord, MathVariant::Normal, false},
-    {"empty", 0x2205, AtomClass::Ord, MathVariant::Normal, false},
-    {"cross", 0x00D7, AtomClass::Bin, MathVariant::Normal, false},
-    {"xor", 0x2295, AtomClass::Bin, MathVariant::Normal, false},
+    {"infty", 0x221E},     {"inf", 0x221E},      {"oo", 0x221E},       {"partial", 0x2202},
+    {"nabla", 0x2207},     {"forall", 0x2200},   {"exists", 0x2203},   {"nexists", 0x2204},
+    {"neg", 0x00AC},       {"lnot", 0x00AC},     {"emptyset", 0x2205}, {"varnothing", 0x2205},
+    {"empty", 0x2205},     {"ell", 0x2113},      {"hbar", 0x210F},     {"aleph", 0x2135},
+    {"cdots", 0x22EF, AC::Inner}, {"ldots", 0x2026, AC::Inner}, {"dots", 0x2026, AC::Inner},
+    {"vdots", 0x22EE},     {"ddots", 0x22F1, AC::Inner}, {"prime", 0x2032},
+    {"angle", 0x2220},     {"degree", 0x00B0},   {"del", 0x2202},      {"grad", 0x2207},
 };
 
 struct OpEntry
@@ -475,6 +213,70 @@ constexpr OpEntry kOperators[] = {
     {"Pr", true},      {"Re", false},     {"Im", false},     {"Tr", false},   {"rank", false}, {"mod", false},
     {"sgn", false},
 };
+
+struct AccentEntry { std::string_view name; uint32_t cp; bool wide; };
+constexpr AccentEntry kAccents[] = {
+    {"hat", 0x0302u, false},   {"widehat", 0x0302u, true},   {"bar", 0x0304u, false},
+    {"vec", 0x20D7u, false},   {"tilde", 0x0303u, false},    {"widetilde", 0x0303u, true},
+    {"dot", 0x0307u, false},   {"ddot", 0x0308u, false},     {"acute", 0x0301u, false},
+    {"grave", 0x0300u, false}, {"breve", 0x0306u, false},    {"check", 0x030Cu, false},
+};
+
+struct DelimEntry { std::string_view name; uint32_t cp; };
+constexpr DelimEntry kDelimiters[] = {
+    {".", 0u},        {"(", '('},        {")", ')'},        {"[", '['},       {"]", ']'},
+    {"{", '{'},       {"lbrace", '{'},   {"}", '}'},        {"rbrace", '}'},  {"|", '|'},
+    {"vert", '|'},    {"Vert", 0x2016u}, {"||", 0x2016u},   {"langle", 0x27E8u},
+    {"rangle", 0x27E9u}, {"lfloor", 0x230Au}, {"rfloor", 0x230Bu},
+    {"lceil", 0x2308u},  {"rceil", 0x2309u},
+};
+
+struct VariantEntry { std::string_view name; MathVariant variant; };
+constexpr VariantEntry kVariants[] = {
+    {"bf", MV::Bold},     {"bold", MV::Bold},     {"mathbf", MV::Bold},
+    {"bb", MV::Blackboard}, {"mathbb", MV::Blackboard},
+    {"cal", MV::Calligraphic}, {"mathcal", MV::Calligraphic},
+    {"frak", MV::Fraktur}, {"mathfrak", MV::Fraktur},
+    {"rm", MV::Normal},   {"up", MV::Normal},     {"mathrm", MV::Normal},
+    {"it", MV::Italic},   {"mathit", MV::Italic},
+    {"mono", MV::Monospace}, {"tt", MV::Monospace}, {"mathtt", MV::Monospace},
+    {"sans", MV::Sans},   {"sf", MV::Sans},       {"mathsf", MV::Sans},
+};
+
+struct MatrixEntry { std::string_view name; bool fex_name; MatrixSpec spec; };
+constexpr MatrixEntry kMatrixSpecs[] = {
+    {"mat",     true,  {}},
+    {"matrix",  false, {}},
+    {"pmat",    true,  {'(', ')'}},
+    {"pmatrix", false, {'(', ')'}},
+    {"bmat",    true,  {'[', ']'}},
+    {"bmatrix", false, {'[', ']'}},
+    {"Bmat",    true,  {'{', '}'}},
+    {"Bmatrix", false, {'{', '}'}},
+    {"vmat",    true,  {'|', '|'}},
+    {"vmatrix", false, {'|', '|'}},
+    {"Vmat",    true,  {0x2016u, 0x2016u}},
+    {"Vmatrix", false, {0x2016u, 0x2016u}},
+    {"cases",   true,  {'{', 0, true, false}},
+    {"aligned", true,  {0, 0, false, true}},
+    {"align",   false, {0, 0, false, true}},
+    {"align*",  false, {0, 0, false, true}},
+};
+// clang-format on
+
+Node* alloc_node(Arena& arena, NodeKind kind, AtomClass cls = AtomClass::Ord)
+{
+    Node* n = arena.alloc<Node>();
+    n->kind = kind;
+    n->atom_class = cls;
+    return n;
+}
+
+Node* non_null(Arena& arena, Node* n)
+{
+    return n ? n : make_row(arena, nullptr, 0);
+}
+
 } // namespace
 
 const SymbolInfo* lookup_symbol(std::string_view name)
@@ -504,254 +306,53 @@ bool lookup_operator(std::string_view name, bool& has_limits)
 
 bool lookup_accent(std::string_view name, uint32_t& out_cp, bool& default_wide)
 {
-    if (name == "hat")
+    for (const auto& a : kAccents)
     {
-        out_cp = 0x0302u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "widehat")
-    {
-        out_cp = 0x0302u;
-        default_wide = true;
-        return true;
-    }
-    if (name == "bar")
-    {
-        out_cp = 0x0304u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "vec")
-    {
-        out_cp = 0x20D7u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "tilde")
-    {
-        out_cp = 0x0303u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "widetilde")
-    {
-        out_cp = 0x0303u;
-        default_wide = true;
-        return true;
-    }
-    if (name == "dot")
-    {
-        out_cp = 0x0307u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "ddot")
-    {
-        out_cp = 0x0308u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "acute")
-    {
-        out_cp = 0x0301u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "grave")
-    {
-        out_cp = 0x0300u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "breve")
-    {
-        out_cp = 0x0306u;
-        default_wide = false;
-        return true;
-    }
-    if (name == "check")
-    {
-        out_cp = 0x030Cu;
-        default_wide = false;
-        return true;
+        if (a.name == name)
+        {
+            out_cp = a.cp;
+            default_wide = a.wide;
+            return true;
+        }
     }
     return false;
 }
 
 bool lookup_delimiter(std::string_view name, uint32_t& out_cp)
 {
-    if (name == ".")
+    for (const auto& d : kDelimiters)
     {
-        out_cp = 0u;
-        return true;
-    }
-    if (name == "(")
-    {
-        out_cp = '(';
-        return true;
-    }
-    if (name == ")")
-    {
-        out_cp = ')';
-        return true;
-    }
-    if (name == "[")
-    {
-        out_cp = '[';
-        return true;
-    }
-    if (name == "]")
-    {
-        out_cp = ']';
-        return true;
-    }
-    if (name == "{" || name == "lbrace")
-    {
-        out_cp = '{';
-        return true;
-    }
-    if (name == "}" || name == "rbrace")
-    {
-        out_cp = '}';
-        return true;
-    }
-    if (name == "|" || name == "vert")
-    {
-        out_cp = '|';
-        return true;
-    }
-    if (name == "Vert" || name == "||")
-    {
-        out_cp = 0x2016u;
-        return true;
-    }
-    if (name == "langle")
-    {
-        out_cp = 0x27E8u;
-        return true;
-    }
-    if (name == "rangle")
-    {
-        out_cp = 0x27E9u;
-        return true;
-    }
-    if (name == "lfloor")
-    {
-        out_cp = 0x230Au;
-        return true;
-    }
-    if (name == "rfloor")
-    {
-        out_cp = 0x230Bu;
-        return true;
-    }
-    if (name == "lceil")
-    {
-        out_cp = 0x2308u;
-        return true;
-    }
-    if (name == "rceil")
-    {
-        out_cp = 0x2309u;
-        return true;
+        if (d.name == name)
+        {
+            out_cp = d.cp;
+            return true;
+        }
     }
     return false;
 }
 
 bool lookup_variant(std::string_view name, MathVariant& out_variant)
 {
-    if (name == "bf" || name == "bold" || name == "mathbf")
+    for (const auto& v : kVariants)
     {
-        out_variant = MathVariant::Bold;
-        return true;
-    }
-    if (name == "bb" || name == "mathbb")
-    {
-        out_variant = MathVariant::Blackboard;
-        return true;
-    }
-    if (name == "cal" || name == "mathcal")
-    {
-        out_variant = MathVariant::Calligraphic;
-        return true;
-    }
-    if (name == "frak" || name == "mathfrak")
-    {
-        out_variant = MathVariant::Fraktur;
-        return true;
-    }
-    if (name == "rm" || name == "up" || name == "mathrm")
-    {
-        out_variant = MathVariant::Normal;
-        return true;
-    }
-    if (name == "it" || name == "mathit")
-    {
-        out_variant = MathVariant::Italic;
-        return true;
-    }
-    if (name == "mono" || name == "tt" || name == "mathtt")
-    {
-        out_variant = MathVariant::Monospace;
-        return true;
-    }
-    if (name == "sans" || name == "sf" || name == "mathsf")
-    {
-        out_variant = MathVariant::Sans;
-        return true;
+        if (v.name == name)
+        {
+            out_variant = v.variant;
+            return true;
+        }
     }
     return false;
 }
 
-bool lookup_matrix_spec(std::string_view name, MatrixSpec& out)
+bool lookup_matrix_spec(std::string_view name, MatrixSpec& out, bool fex_only)
 {
-    out = MatrixSpec{};
-    if (name == "mat" || name == "matrix")
+    for (const auto& m : kMatrixSpecs)
     {
-        return true;
-    }
-    if (name == "pmat" || name == "pmatrix")
-    {
-        out.left_delim = '(';
-        out.right_delim = ')';
-        return true;
-    }
-    if (name == "bmat" || name == "bmatrix")
-    {
-        out.left_delim = '[';
-        out.right_delim = ']';
-        return true;
-    }
-    if (name == "Bmat" || name == "Bmatrix")
-    {
-        out.left_delim = '{';
-        out.right_delim = '}';
-        return true;
-    }
-    if (name == "vmat" || name == "vmatrix")
-    {
-        out.left_delim = '|';
-        out.right_delim = '|';
-        return true;
-    }
-    if (name == "Vmat" || name == "Vmatrix")
-    {
-        out.left_delim = 0x2016u;
-        out.right_delim = 0x2016u;
-        return true;
-    }
-    if (name == "cases")
-    {
-        out.left_delim = '{';
-        out.right_delim = 0;
-        out.is_cases = true;
-        return true;
-    }
-    if (name == "aligned" || name == "align" || name == "align*")
-    {
-        out.is_aligned = true;
-        return true;
+        if (m.name == name && (!fex_only || m.fex_name))
+        {
+            out = m.spec;
+            return true;
+        }
     }
     return false;
 }
@@ -769,19 +370,20 @@ Node* apply_variant(Node* n, MathVariant v)
         {
             n->symbol.variant = v;
         }
-        return n;
+        break;
     case NodeKind::Text:
         n->text.variant = v;
-        return n;
+        break;
     case NodeKind::Row:
         for (uint32_t i = 0; i < n->row.count; ++i)
         {
             apply_variant(n->row.items[i], v);
         }
-        return n;
+        break;
     default:
-        return n;
+        break;
     }
+    return n;
 }
 
 Node* build_matrix_from_rows(Arena& arena, const std::vector<std::vector<Node*>>& rows, const MatrixSpec& spec)
@@ -820,18 +422,13 @@ Node* merge_primes_into_sup(Arena& arena, Node* sup, const std::vector<Node*>& p
     std::vector<Node*> combined;
     combined.reserve(1 + primes.size());
     combined.push_back(sup);
-    for (auto* p : primes)
-    {
-        combined.push_back(p);
-    }
+    combined.insert(combined.end(), primes.begin(), primes.end());
     return simplify_row(arena, combined.data(), static_cast<uint32_t>(combined.size()));
 }
 
 Node* make_row(Arena& arena, Node* const* items, uint32_t count)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Row;
-    n->atom_class = AtomClass::Ord;
+    Node* n = alloc_node(arena, NodeKind::Row);
     if (count > 0)
     {
         Node** arr = arena.alloc_array<Node*>(count);
@@ -839,149 +436,99 @@ Node* make_row(Arena& arena, Node* const* items, uint32_t count)
         {
             arr[i] = items[i];
         }
-        n->row.items = arr;
-        n->row.count = count;
+        n->row = {arr, count};
     }
     else
     {
-        n->row.items = nullptr;
-        n->row.count = 0;
+        n->row = {nullptr, 0};
     }
     return n;
 }
 
 Node* simplify_row(Arena& arena, Node* const* items, uint32_t count)
 {
-    if (count == 1 && items[0])
-    {
-        return items[0];
-    }
-    return make_row(arena, items, count);
+    return (count == 1 && items[0]) ? items[0] : make_row(arena, items, count);
 }
 
 Node* make_symbol(Arena& arena, uint32_t cp, AtomClass cls, MathVariant var, bool large_op)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Symbol;
-    n->atom_class = cls;
-    n->symbol.codepoint = cp;
-    n->symbol.variant = var;
-    n->symbol.is_large_op = large_op;
+    Node* n = alloc_node(arena, NodeKind::Symbol, cls);
+    n->symbol = {cp, var, large_op};
     return n;
 }
 
 Node* make_text(Arena& arena, std::string_view text, MathVariant var, bool is_op, AtomClass cls)
 {
     std::string_view copied = arena.copy_string(text);
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Text;
-    n->atom_class = cls;
-    n->text.data = copied.data();
-    n->text.len = static_cast<uint32_t>(copied.size());
-    n->text.variant = var;
-    n->text.is_operator = is_op;
+    Node* n = alloc_node(arena, NodeKind::Text, cls);
+    n->text = {copied.data(), static_cast<uint32_t>(copied.size()), var, is_op};
     return n;
 }
 
 Node* make_frac(Arena& arena, Node* num, Node* den, bool has_bar)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Frac;
-    n->atom_class = AtomClass::Inner;
-    n->frac.num = num ? num : make_row(arena, nullptr, 0);
-    n->frac.den = den ? den : make_row(arena, nullptr, 0);
-    n->frac.has_bar = has_bar;
+    Node* n = alloc_node(arena, NodeKind::Frac, AtomClass::Inner);
+    n->frac = {non_null(arena, num), non_null(arena, den), has_bar};
     return n;
 }
 
 Node* make_sqrt(Arena& arena, Node* body, Node* degree)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Sqrt;
-    n->atom_class = AtomClass::Ord;
-    n->sqrt.body = body ? body : make_row(arena, nullptr, 0);
-    n->sqrt.degree = degree;
+    Node* n = alloc_node(arena, NodeKind::Sqrt);
+    n->sqrt = {non_null(arena, body), degree};
     return n;
 }
 
 Node* make_scripts(Arena& arena, Node* base, Node* sub, Node* sup, LimitsMode limits)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Scripts;
-    n->atom_class = base ? base->atom_class : AtomClass::Ord;
-    n->scripts.base = base ? base : make_row(arena, nullptr, 0);
-    n->scripts.sub = sub;
-    n->scripts.sup = sup;
-    n->scripts.limits = limits;
+    Node* n = alloc_node(arena, NodeKind::Scripts, base ? base->atom_class : AtomClass::Ord);
+    n->scripts = {non_null(arena, base), sub, sup, limits};
     return n;
 }
 
 Node* make_delimited(Arena& arena, uint32_t left_cp, uint32_t right_cp, Node* body)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Delimited;
-    n->atom_class = AtomClass::Inner;
-    n->delimited.left_cp = left_cp;
-    n->delimited.right_cp = right_cp;
-    n->delimited.body = body ? body : make_row(arena, nullptr, 0);
+    Node* n = alloc_node(arena, NodeKind::Delimited, AtomClass::Inner);
+    n->delimited = {left_cp, right_cp, non_null(arena, body)};
     return n;
 }
 
 Node* make_accent(Arena& arena, uint32_t accent_cp, Node* body, bool wide)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Accent;
-    n->atom_class = AtomClass::Ord;
-    n->accent.accent_cp = accent_cp;
-    n->accent.body = body ? body : make_row(arena, nullptr, 0);
-    n->accent.wide = wide;
+    Node* n = alloc_node(arena, NodeKind::Accent);
+    n->accent = {accent_cp, non_null(arena, body), wide};
     return n;
 }
 
 Node* make_over_under(Arena& arena, OverUnderKind kind, Node* body, Node* annotation)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::OverUnder;
-    n->atom_class =
+    const AtomClass cls =
         (kind == OverUnderKind::Overbrace || kind == OverUnderKind::Underbrace) ? AtomClass::Op : AtomClass::Ord;
-    n->over_under.op_kind = kind;
-    n->over_under.body = body ? body : make_row(arena, nullptr, 0);
-    n->over_under.annotation = annotation;
+    Node* n = alloc_node(arena, NodeKind::OverUnder, cls);
+    n->over_under = {kind, non_null(arena, body), annotation};
     return n;
 }
 
 Node* make_matrix(Arena& arena, uint32_t rows, uint32_t cols, Node** cells, uint32_t left_delim, uint32_t right_delim,
                   bool is_cases, bool is_aligned)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Matrix;
-    n->atom_class = (left_delim != 0 || right_delim != 0) ? AtomClass::Inner : AtomClass::Ord;
-    n->matrix.rows = rows;
-    n->matrix.cols = cols;
-    n->matrix.cells = cells;
-    n->matrix.left_delim = left_delim;
-    n->matrix.right_delim = right_delim;
-    n->matrix.is_cases = is_cases;
-    n->matrix.is_aligned = is_aligned;
+    const AtomClass cls = (left_delim != 0 || right_delim != 0) ? AtomClass::Inner : AtomClass::Ord;
+    Node* n = alloc_node(arena, NodeKind::Matrix, cls);
+    n->matrix = {rows, cols, cells, left_delim, right_delim, is_cases, is_aligned};
     return n;
 }
 
 Node* make_space(Arena& arena, float mu)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::Space;
-    n->atom_class = AtomClass::Ord;
-    n->space.mu = mu;
+    Node* n = alloc_node(arena, NodeKind::Space);
+    n->space = {mu};
     return n;
 }
 
 Node* make_style(Arena& arena, MathStyle style, Node* body)
 {
-    Node* n = arena.alloc<Node>();
-    n->kind = NodeKind::StyleChange;
-    n->atom_class = body ? body->atom_class : AtomClass::Ord;
-    n->style_change.style = style;
-    n->style_change.body = body ? body : make_row(arena, nullptr, 0);
+    Node* n = alloc_node(arena, NodeKind::StyleChange, body ? body->atom_class : AtomClass::Ord);
+    n->style_change = {style, non_null(arena, body)};
     return n;
 }
 
@@ -995,26 +542,15 @@ bool is_default_limits_base(const Node* base)
     {
         const uint32_t cp = base->symbol.codepoint;
         // Integrals default to side scripts (nolimits) in TeX.
-        if (cp == 0x222Bu || cp == 0x222Cu || cp == 0x222Du || cp == 0x222Eu)
-        {
-            return false;
-        }
-        return true;
+        return cp != 0x222Bu && cp != 0x222Cu && cp != 0x222Du && cp != 0x222Eu;
     }
     if (base->kind == NodeKind::Text && base->text.is_operator)
     {
         bool has_limits = false;
-        if (lookup_operator(base->text_view(), has_limits))
-        {
-            return has_limits;
-        }
+        return lookup_operator(base->text_view(), has_limits) && has_limits;
     }
-    if (base->kind == NodeKind::OverUnder &&
-        (base->over_under.op_kind == OverUnderKind::Overbrace || base->over_under.op_kind == OverUnderKind::Underbrace))
-    {
-        return true;
-    }
-    return false;
+    return base->kind == NodeKind::OverUnder && (base->over_under.op_kind == OverUnderKind::Overbrace ||
+                                                 base->over_under.op_kind == OverUnderKind::Underbrace);
 }
 
 uint32_t decode_utf8(std::string_view sv, size_t& pos)

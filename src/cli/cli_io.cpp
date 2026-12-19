@@ -102,6 +102,31 @@ bool load_font_or_default(std::string& font_path, MathFont& font, std::string* e
     return true;
 }
 
+namespace
+{
+
+#ifdef FEX_WITH_VULKAN
+bool ensure_vk_ready(VulkanRenderer*& vk, VulkanRenderer& owned_vk, const MathFont& font, bool validate,
+                     std::string* err)
+{
+    if (vk && vk->is_initialized())
+    {
+        return true;
+    }
+    VulkanConfig vkcfg;
+    vkcfg.enable_validation = validate;
+    VulkanRenderer* target = vk ? vk : &owned_vk;
+    if (!target->init(font, vkcfg, err))
+    {
+        return false;
+    }
+    vk = target;
+    return true;
+}
+#endif
+
+} // namespace
+
 #ifdef FEX_WITH_VULKAN
 SaveResult save_equation_outputs(const DrawList& dl, const MathFont& font, const std::string& backend,
                                  const std::string& output_path, std::span<const float> sizes, const RenderOptions& opt,
@@ -128,42 +153,32 @@ SaveResult save_equation_outputs(const DrawList& dl, const MathFont& font, const
 
     if (effective == "svg")
     {
-        if (!write_svg(output_path, dl, font, opt, &res.error))
+        res.ok = write_svg(output_path, dl, font, opt, &res.error);
+        if (res.ok)
         {
-            return res;
+            res.written_files.push_back(output_path);
         }
-        res.written_files.push_back(output_path);
-        res.ok = true;
         return res;
     }
 
+    const bool multi = !sizes.empty();
+    const std::span<const float> eff_sizes = multi ? sizes : std::span<const float>(&opt.font_size_px, 1);
+
     if (effective == "cpu")
     {
-        if (!sizes.empty())
+        for (float sz : eff_sizes)
         {
-            for (float sz : sizes)
+            RenderOptions o = opt;
+            o.font_size_px = sz;
+            const auto img = rasterize_cpu(dl, font, o);
+            const std::string out_p = multi ? make_sized_path(output_path, sz) : output_path;
+            if (!write_png(out_p, img, &res.error))
             {
-                RenderOptions o = opt;
-                o.font_size_px = sz;
-                auto img = rasterize_cpu(dl, font, o);
-                const std::string out_p = make_sized_path(output_path, sz);
-                if (!write_png(out_p, img, &res.error))
-                {
-                    return res;
-                }
-                res.written_files.push_back(out_p + " (" + std::to_string(img.width) + "x" +
-                                            std::to_string(img.height) + ")");
+                return res;
             }
-            res.ok = true;
-            return res;
+            res.written_files.push_back(out_p + " (" + std::to_string(img.width) + "x" + std::to_string(img.height) +
+                                        ")");
         }
-        auto img = rasterize_cpu(dl, font, opt);
-        if (!write_png(output_path, img, &res.error))
-        {
-            return res;
-        }
-        res.written_files.push_back(output_path + " (" + std::to_string(img.width) + "x" + std::to_string(img.height) +
-                                    ")");
         res.ok = true;
         return res;
     }
@@ -173,71 +188,29 @@ SaveResult save_equation_outputs(const DrawList& dl, const MathFont& font, const
 #ifdef FEX_WITH_VULKAN
         VulkanRenderer owned_vk;
         VulkanRenderer* vk = vk_opt;
-        if (!vk)
+        if (!ensure_vk_ready(vk, owned_vk, font, validate, &res.error))
         {
-            VulkanConfig vkcfg;
-            vkcfg.enable_validation = validate;
-            if (!owned_vk.init(font, vkcfg, &res.error))
-            {
-                res.error = "Vulkan init failed: " + res.error;
-                return res;
-            }
-            vk = &owned_vk;
-        }
-        else if (!vk->is_initialized())
-        {
-            VulkanConfig vkcfg;
-            vkcfg.enable_validation = validate;
-            if (!vk->init(font, vkcfg, &res.error))
-            {
-                res.error = "Vulkan init failed: " + res.error;
-                return res;
-            }
-        }
-
-        if (!sizes.empty())
-        {
-            auto textures = vk->render_size_levels(dl, sizes, opt);
-            if (textures.size() != sizes.size())
-            {
-                res.error = "Vulkan render_size_levels failed";
-                return res;
-            }
-            for (size_t i = 0; i < textures.size(); ++i)
-            {
-                auto img = vk->readback_rgba(textures[i]);
-                vk->destroy_texture(textures[i]);
-                const std::string out_p = make_sized_path(output_path, sizes[i]);
-                if (!write_png(out_p, img, &res.error))
-                {
-                    return res;
-                }
-                res.written_files.push_back(out_p + " (" + std::to_string(img.width) + "x" +
-                                            std::to_string(img.height) + ", vulkan)");
-            }
-            if (validate && vk->validation_error_count() > 0)
-            {
-                res.error = "Vulkan validation reported errors";
-                return res;
-            }
-            res.ok = true;
+            res.error = "Vulkan init failed: " + res.error;
             return res;
         }
-
-        auto tex = vk->render_to_texture(dl, opt);
-        if (tex.image == VK_NULL_HANDLE)
+        auto textures = vk->render_size_levels(dl, eff_sizes, opt);
+        if (textures.size() != eff_sizes.size())
         {
-            res.error = "Vulkan render_to_texture failed";
+            res.error = "Vulkan render_size_levels failed";
             return res;
         }
-        auto img = vk->readback_rgba(tex);
-        vk->destroy_texture(tex);
-        if (!write_png(output_path, img, &res.error))
+        for (size_t i = 0; i < textures.size(); ++i)
         {
-            return res;
+            const auto img = vk->readback_rgba(textures[i]);
+            vk->destroy_texture(textures[i]);
+            const std::string out_p = multi ? make_sized_path(output_path, eff_sizes[i]) : output_path;
+            if (!write_png(out_p, img, &res.error))
+            {
+                return res;
+            }
+            res.written_files.push_back(out_p + " (" + std::to_string(img.width) + "x" + std::to_string(img.height) +
+                                        ", vulkan)");
         }
-        res.written_files.push_back(output_path + " (" + std::to_string(img.width) + "x" + std::to_string(img.height) +
-                                    ", vulkan)");
         if (validate && vk->validation_error_count() > 0)
         {
             res.error = "Vulkan validation reported errors";
@@ -312,22 +285,7 @@ void run_equation_benchmark(std::string_view expr, bool use_latex, const MathFon
     VulkanRenderer owned_vk;
     VulkanRenderer* vk = vk_opt;
     std::string err;
-    bool vk_ready = false;
-    if (vk && vk->is_initialized())
-    {
-        vk_ready = true;
-    }
-    else
-    {
-        VulkanConfig vkcfg;
-        vkcfg.enable_validation = validate;
-        VulkanRenderer* target_vk = vk ? vk : &owned_vk;
-        vk_ready = target_vk->init(font, vkcfg, &err);
-        if (vk_ready)
-        {
-            vk = target_vk;
-        }
-    }
+    const bool vk_ready = ensure_vk_ready(vk, owned_vk, font, validate, &err);
 
     if (vk_ready)
     {

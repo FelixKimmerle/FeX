@@ -12,6 +12,75 @@ namespace
 
 using namespace detail;
 
+struct AsciiSym
+{
+    char ch;
+    uint32_t cp;
+    AtomClass cls;
+};
+
+struct SpaceCmd
+{
+    std::string_view cmd;
+    float mu;
+};
+
+struct EscapedSym
+{
+    std::string_view cmd;
+    uint32_t cp;
+    AtomClass cls;
+};
+
+struct OverUnderCmd
+{
+    std::string_view cmd;
+    OverUnderKind kind;
+    bool has_annotation;
+};
+
+struct StyleCmd
+{
+    std::string_view cmd;
+    MathStyle style;
+};
+
+// clang-format off
+constexpr AsciiSym kAsciiSyms[] = {
+    {'+', '+',     AtomClass::Bin},   {'-', 0x2212u, AtomClass::Bin},
+    {'*', 0x22C5u, AtomClass::Bin},   {'=', '=',     AtomClass::Rel},
+    {'<', '<',     AtomClass::Rel},   {'>', '>',     AtomClass::Rel},
+    {':', ':',     AtomClass::Rel},   {',', ',',     AtomClass::Punct},
+    {';', ';',     AtomClass::Punct}, {'!', '!',     AtomClass::Close},
+};
+
+constexpr SpaceCmd kSpaces[] = {
+    {",", 3.0f}, {":", 4.0f}, {";", 5.0f}, {"!", -3.0f}, {" ", 6.0f}, {"quad", 18.0f}, {"qquad", 36.0f},
+};
+
+constexpr EscapedSym kEscaped[] = {
+    {"{", '{', AtomClass::Open}, {"}", '}', AtomClass::Close},
+    {"|", 0x2016u, AtomClass::Ord}, {"%", '%', AtomClass::Ord},
+};
+
+constexpr std::string_view kSizingHints[] = {
+    "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
+};
+
+constexpr OverUnderCmd kOverUnder[] = {
+    {"overline", OverUnderKind::Overline, false},     {"underline", OverUnderKind::Underline, false},
+    {"overbrace", OverUnderKind::Overbrace, false},   {"underbrace", OverUnderKind::Underbrace, false},
+    {"overset", OverUnderKind::Overset, true},        {"underset", OverUnderKind::Underset, true},
+};
+
+constexpr StyleCmd kStyles[] = {
+    {"displaystyle", MathStyle::Display},
+    {"textstyle", MathStyle::Text},
+    {"scriptstyle", MathStyle::Script},
+    {"scriptscriptstyle", MathStyle::ScriptScript},
+};
+// clang-format on
+
 class LatexParser
 {
   public:
@@ -37,10 +106,7 @@ class LatexParser
         {
             return result();
         }
-        ParseResult r;
-        r.root = root;
-        r.ok = true;
-        return r;
+        return {root, true, 0, {}};
     }
 
   private:
@@ -86,11 +152,7 @@ class LatexParser
 
     ParseResult result() const
     {
-        ParseResult r;
-        r.ok = ok_;
-        r.error_offset = err_off_;
-        r.error_message = err_msg_;
-        return r;
+        return {nullptr, ok_, err_off_, err_msg_};
     }
 
     static bool is_alpha(char c)
@@ -98,45 +160,48 @@ class LatexParser
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 
-    std::string_view read_command_name()
+    std::string_view scan_command_name(size_t start) const
     {
-        // Assumes s_[pos_] == '\\'
-        ++pos_;
-        if (pos_ >= s_.size())
+        if (start >= s_.size())
         {
             return {};
         }
-        if (!is_alpha(s_[pos_]))
+        if (!is_alpha(s_[start]))
         {
-            const size_t start = pos_;
-            ++pos_;
             return s_.substr(start, 1);
         }
-        const size_t start = pos_;
-        while (pos_ < s_.size() && is_alpha(s_[pos_]))
-        {
-            ++pos_;
-        }
-        return s_.substr(start, pos_ - start);
-    }
-
-    std::string_view peek_command_name() const
-    {
-        if (pos_ >= s_.size() || s_[pos_] != '\\' || pos_ + 1 >= s_.size())
-        {
-            return {};
-        }
-        size_t i = pos_ + 1;
-        if (!is_alpha(s_[i]))
-        {
-            return s_.substr(i, 1);
-        }
-        const size_t start = i;
+        size_t i = start;
         while (i < s_.size() && is_alpha(s_[i]))
         {
             ++i;
         }
         return s_.substr(start, i - start);
+    }
+
+    std::string_view read_command_name()
+    {
+        const std::string_view cmd = scan_command_name(pos_ + 1);
+        pos_ += 1 + cmd.size();
+        return cmd;
+    }
+
+    std::string_view peek_command_name() const
+    {
+        return (pos_ < s_.size() && s_[pos_] == '\\') ? scan_command_name(pos_ + 1) : std::string_view{};
+    }
+
+    Node* parse_enclosed(char close)
+    {
+        ++pos_;
+        Node* inner = parse_sequence(close, {});
+        skip_ws();
+        if (pos_ >= s_.size() || s_[pos_] != close)
+        {
+            fail(pos_, std::string("expected closing '") + close + "'");
+            return nullptr;
+        }
+        ++pos_;
+        return inner;
     }
 
     uint32_t parse_delimiter_spec()
@@ -164,41 +229,20 @@ class LatexParser
             return 0;
         }
         const char c = s_[pos_++];
-        std::string_view sv(&c, 1);
         uint32_t cp = 0;
-        if (lookup_delimiter(sv, cp))
-        {
-            return cp;
-        }
-        return static_cast<uint32_t>(static_cast<unsigned char>(c));
+        return lookup_delimiter(std::string_view(&c, 1), cp) ? cp
+                                                             : static_cast<uint32_t>(static_cast<unsigned char>(c));
     }
 
-    Node* parse_group_arg(bool required = true)
+    Node* parse_group_arg()
     {
         skip_ws();
         if (pos_ >= s_.size())
         {
-            if (required)
-            {
-                fail(pos_, "expected argument");
-            }
+            fail(pos_, "expected argument");
             return nullptr;
         }
-        if (s_[pos_] == '{')
-        {
-            ++pos_;
-            Node* inner = parse_sequence('}', {});
-            skip_ws();
-            if (pos_ >= s_.size() || s_[pos_] != '}')
-            {
-                fail(pos_, "expected closing '}'");
-                return nullptr;
-            }
-            ++pos_;
-            return inner;
-        }
-        // Single atom argument
-        return parse_atom();
+        return s_[pos_] == '{' ? parse_enclosed('}') : parse_atom();
     }
 
     std::string read_braced_raw()
@@ -209,8 +253,7 @@ class LatexParser
             fail(pos_, "expected '{'");
             return {};
         }
-        ++pos_;
-        const size_t start = pos_;
+        const size_t start = ++pos_;
         int depth = 1;
         while (pos_ < s_.size() && depth > 0)
         {
@@ -218,13 +261,9 @@ class LatexParser
             {
                 ++depth;
             }
-            else if (s_[pos_] == '}')
+            else if (s_[pos_] == '}' && --depth == 0)
             {
-                --depth;
-                if (depth == 0)
-                {
-                    break;
-                }
+                break;
             }
             ++pos_;
         }
@@ -238,25 +277,6 @@ class LatexParser
         return out;
     }
 
-    Node* parse_optional_bracket_arg()
-    {
-        skip_ws();
-        if (pos_ < s_.size() && s_[pos_] == '[')
-        {
-            ++pos_;
-            Node* inner = parse_sequence(']', {});
-            skip_ws();
-            if (pos_ >= s_.size() || s_[pos_] != ']')
-            {
-                fail(pos_, "expected closing ']'");
-                return nullptr;
-            }
-            ++pos_;
-            return inner;
-        }
-        return nullptr;
-    }
-
     Node* parse_sequence(char stop_char, std::string_view stop_cmd, bool stop_on_cell = false, bool stop_on_row = false)
     {
         std::vector<Node*> items;
@@ -268,35 +288,18 @@ class LatexParser
                 break;
             }
             const char c = s_[pos_];
-            if (stop_char != 0 && c == stop_char)
-            {
-                break;
-            }
-            if (stop_on_cell && c == '&')
+            if ((stop_char != 0 && c == stop_char) || (stop_char == 0 && c == '}') || (stop_on_cell && c == '&'))
             {
                 break;
             }
             if (c == '\\')
             {
                 const std::string_view pcmd = peek_command_name();
-                if (!stop_cmd.empty() && pcmd == stop_cmd)
+                if ((!stop_cmd.empty() && pcmd == stop_cmd) || (stop_on_row && pcmd == "\\") ||
+                    (stop_cmd.empty() && pcmd == "end"))
                 {
                     break;
                 }
-                if (stop_on_row && pcmd == "\\")
-                {
-                    break;
-                }
-                if (stop_cmd.empty() && pcmd == "end")
-                {
-                    break;
-                }
-            }
-
-            // Unmatched closing brace stops top-level error cleanly
-            if (stop_char == 0 && c == '}')
-            {
-                break;
             }
 
             Node* base = parse_atom();
@@ -305,7 +308,6 @@ class LatexParser
                 break;
             }
 
-            // Attach postfix scripts (`_`, `^`), `\limits` / `\nolimits`, and primes (`'`).
             Node* sub = nullptr;
             Node* sup = nullptr;
             LimitsMode limits = LimitsMode::Auto;
@@ -319,35 +321,25 @@ class LatexParser
                 {
                     break;
                 }
-                if (s_[pos_] == '_')
+                const char sc = s_[pos_];
+                if (sc == '_' || sc == '^')
                 {
                     ++pos_;
-                    sub = parse_group_arg(true);
+                    (sc == '_' ? sub : sup) = parse_group_arg();
                     has_scripts = true;
                 }
-                else if (s_[pos_] == '^')
-                {
-                    ++pos_;
-                    sup = parse_group_arg(true);
-                    has_scripts = true;
-                }
-                else if (s_[pos_] == '\'')
+                else if (sc == '\'')
                 {
                     ++pos_;
                     primes.push_back(make_symbol(arena_, 0x2032u, AtomClass::Ord, MathVariant::Normal));
                 }
-                else if (s_[pos_] == '\\')
+                else if (sc == '\\')
                 {
                     const auto pcmd = peek_command_name();
-                    if (pcmd == "limits")
+                    if (pcmd == "limits" || pcmd == "nolimits")
                     {
                         read_command_name();
-                        limits = LimitsMode::Limits;
-                    }
-                    else if (pcmd == "nolimits")
-                    {
-                        read_command_name();
-                        limits = LimitsMode::NoLimits;
+                        limits = (pcmd == "limits") ? LimitsMode::Limits : LimitsMode::NoLimits;
                     }
                     else
                     {
@@ -365,7 +357,6 @@ class LatexParser
                 sup = merge_primes_into_sup(arena_, sup, primes);
                 has_scripts = true;
             }
-
             if (has_scripts)
             {
                 base = make_scripts(arena_, base, sub, sup, limits);
@@ -384,126 +375,41 @@ class LatexParser
             return nullptr;
         }
         const char c = s_[pos_];
-
         if (c == '{')
         {
-            ++pos_;
-            Node* inner = parse_sequence('}', {});
-            skip_ws();
-            if (pos_ >= s_.size() || s_[pos_] != '}')
-            {
-                fail(pos_, "expected closing '}'");
-                return nullptr;
-            }
-            ++pos_;
-            return inner;
+            return parse_enclosed('}');
         }
-
+        if (c == '(' || c == '[')
+        {
+            const uint32_t close = c == '(' ? ')' : ']';
+            Node* body = parse_enclosed(static_cast<char>(close));
+            return body ? make_delimited(arena_, static_cast<uint32_t>(c), close, body) : nullptr;
+        }
         if (c == '\\')
         {
             return parse_command();
         }
-
-        // UTF-8 symbol
         if (static_cast<unsigned char>(c) >= 0x80u)
         {
-            const uint32_t cp = decode_utf8(s_, pos_);
-            return make_symbol(arena_, cp, AtomClass::Ord, MathVariant::Normal);
-        }
-
-        // Explicit auto-sizing paired delimiters `(...)` and `[...]` matching FeX AST.
-        if (c == '(')
-        {
-            ++pos_;
-            Node* body = parse_sequence(')', {});
-            skip_ws();
-            if (pos_ >= s_.size() || s_[pos_] != ')')
-            {
-                fail(pos_, "expected closing ')'");
-                return nullptr;
-            }
-            ++pos_;
-            return make_delimited(arena_, '(', ')', body);
-        }
-        if (c == '[')
-        {
-            ++pos_;
-            Node* body = parse_sequence(']', {});
-            skip_ws();
-            if (pos_ >= s_.size() || s_[pos_] != ']')
-            {
-                fail(pos_, "expected closing ']'");
-                return nullptr;
-            }
-            ++pos_;
-            return make_delimited(arena_, '[', ']', body);
+            return make_symbol(arena_, decode_utf8(s_, pos_), AtomClass::Ord, MathVariant::Normal);
         }
 
         ++pos_;
-        if (c >= '0' && c <= '9')
-        {
-            return make_symbol(arena_, static_cast<uint32_t>(c), AtomClass::Ord, MathVariant::Normal);
-        }
         if (is_alpha(c))
         {
             return make_symbol(arena_, static_cast<uint32_t>(c), AtomClass::Ord, MathVariant::Auto);
-        }
-        if (c == '+')
-        {
-            return make_symbol(arena_, '+', AtomClass::Bin, MathVariant::Normal);
-        }
-        if (c == '-')
-        {
-            return make_symbol(arena_, 0x2212u, AtomClass::Bin, MathVariant::Normal);
-        }
-        if (c == '*')
-        {
-            return make_symbol(arena_, 0x22C5u, AtomClass::Bin, MathVariant::Normal);
-        }
-        if (c == '=')
-        {
-            return make_symbol(arena_, '=', AtomClass::Rel, MathVariant::Normal);
-        }
-        if (c == '<')
-        {
-            return make_symbol(arena_, '<', AtomClass::Rel, MathVariant::Normal);
-        }
-        if (c == '>')
-        {
-            return make_symbol(arena_, '>', AtomClass::Rel, MathVariant::Normal);
-        }
-        if (c == ',')
-        {
-            return make_symbol(arena_, ',', AtomClass::Punct, MathVariant::Normal);
-        }
-        if (c == ';')
-        {
-            return make_symbol(arena_, ';', AtomClass::Punct, MathVariant::Normal);
-        }
-        if (c == ':')
-        {
-            return make_symbol(arena_, ':', AtomClass::Rel, MathVariant::Normal);
-        }
-        if (c == '!')
-        {
-            return make_symbol(arena_, '!', AtomClass::Close, MathVariant::Normal);
-        }
-        if (c == '.')
-        {
-            return make_symbol(arena_, '.', AtomClass::Ord, MathVariant::Normal);
-        }
-        if (c == '/')
-        {
-            return make_symbol(arena_, '/', AtomClass::Ord, MathVariant::Normal);
-        }
-        if (c == '|')
-        {
-            return make_symbol(arena_, '|', AtomClass::Ord, MathVariant::Normal);
         }
         if (c == ')' || c == ']')
         {
             fail(pos_ - 1, std::string("unexpected closing '") + c + "'");
             return nullptr;
+        }
+        for (const auto& entry : kAsciiSyms)
+        {
+            if (entry.ch == c)
+            {
+                return make_symbol(arena_, entry.cp, entry.cls, MathVariant::Normal);
+            }
         }
         return make_symbol(arena_, static_cast<uint32_t>(c), AtomClass::Ord, MathVariant::Normal);
     }
@@ -517,85 +423,39 @@ class LatexParser
             fail(cmd_off, "trailing '\\'");
             return nullptr;
         }
-
-        // Spacing commands
-        if (cmd == ",")
+        for (const auto& sp : kSpaces)
         {
-            return make_space(arena_, 3.0f);
+            if (sp.cmd == cmd)
+            {
+                return make_space(arena_, sp.mu);
+            }
         }
-        if (cmd == ":")
+        for (const auto& es : kEscaped)
         {
-            return make_space(arena_, 4.0f);
+            if (es.cmd == cmd)
+            {
+                return make_symbol(arena_, es.cp, es.cls, MathVariant::Normal);
+            }
         }
-        if (cmd == ";")
+        for (std::string_view hint : kSizingHints)
         {
-            return make_space(arena_, 5.0f);
+            if (hint == cmd)
+            {
+                return parse_atom();
+            }
         }
-        if (cmd == "!")
+        if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac" || cmd == "binom" || cmd == "dbinom" || cmd == "tbinom")
         {
-            return make_space(arena_, -3.0f);
+            Node* num = parse_group_arg();
+            Node* den = parse_group_arg();
+            return make_frac(arena_, num, den, cmd.ends_with("frac"));
         }
-        if (cmd == " ")
-        {
-            return make_space(arena_, 6.0f);
-        }
-        if (cmd == "quad")
-        {
-            return make_space(arena_, 18.0f);
-        }
-        if (cmd == "qquad")
-        {
-            return make_space(arena_, 36.0f);
-        }
-
-        // Escaped delimiters
-        if (cmd == "{")
-        {
-            return make_symbol(arena_, '{', AtomClass::Open, MathVariant::Normal);
-        }
-        if (cmd == "}")
-        {
-            return make_symbol(arena_, '}', AtomClass::Close, MathVariant::Normal);
-        }
-        if (cmd == "|")
-        {
-            return make_symbol(arena_, 0x2016u, AtomClass::Ord, MathVariant::Normal);
-        }
-        if (cmd == "%")
-        {
-            return make_symbol(arena_, '%', AtomClass::Ord, MathVariant::Normal);
-        }
-
-        // Sizing hints (ignored cleanly; auto-sizing handles delimiters)
-        if (cmd == "big" || cmd == "Big" || cmd == "bigg" || cmd == "Bigg" || cmd == "bigl" || cmd == "bigr" ||
-            cmd == "Bigl" || cmd == "Bigr" || cmd == "biggl" || cmd == "biggr" || cmd == "Biggl" || cmd == "Biggr")
-        {
-            return parse_atom();
-        }
-
-        // Fractions / binomials
-        if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac")
-        {
-            Node* num = parse_group_arg(true);
-            Node* den = parse_group_arg(true);
-            return make_frac(arena_, num, den, true);
-        }
-        if (cmd == "binom" || cmd == "dbinom" || cmd == "tbinom")
-        {
-            Node* num = parse_group_arg(true);
-            Node* den = parse_group_arg(true);
-            return make_frac(arena_, num, den, false);
-        }
-
-        // Roots
         if (cmd == "sqrt")
         {
-            Node* deg = parse_optional_bracket_arg();
-            Node* body = parse_group_arg(true);
-            return make_sqrt(arena_, body, deg);
+            skip_ws();
+            Node* deg = (pos_ < s_.size() && s_[pos_] == '[') ? parse_enclosed(']') : nullptr;
+            return make_sqrt(arena_, parse_group_arg(), deg);
         }
-
-        // Extensible delimiters `\left ... \right`
         if (cmd == "left")
         {
             const uint32_t ld = parse_delimiter_spec();
@@ -609,112 +469,60 @@ class LatexParser
                 return nullptr;
             }
             skip_ws();
-            if (pos_ >= s_.size() || s_[pos_] != '\\' || peek_command_name() != "right")
+            if (peek_command_name() != "right")
             {
                 fail(cmd_off, "expected matching '\\right'");
                 return nullptr;
             }
             read_command_name();
-            const uint32_t rd = parse_delimiter_spec();
-            return make_delimited(arena_, ld, rd, body);
+            return make_delimited(arena_, ld, parse_delimiter_spec(), body);
         }
-
-        // Text / operatorname / font variants
-        if (cmd == "text" || cmd == "textrm" || cmd == "mbox")
+        if (cmd == "text" || cmd == "textrm" || cmd == "mbox" || cmd == "operatorname")
         {
-            std::string raw = read_braced_raw();
-            return make_text(arena_, raw, MathVariant::Normal, false, AtomClass::Ord);
-        }
-        if (cmd == "operatorname")
-        {
-            std::string raw = read_braced_raw();
-            return make_text(arena_, raw, MathVariant::Normal, true, AtomClass::Op);
+            const bool is_op = cmd == "operatorname";
+            return make_text(arena_, read_braced_raw(), MathVariant::Normal, is_op,
+                             is_op ? AtomClass::Op : AtomClass::Ord);
         }
         MathVariant var = MathVariant::Auto;
         if (lookup_variant(cmd, var))
         {
-            Node* inner = parse_group_arg(true);
-            return apply_variant(inner, var);
+            return apply_variant(parse_group_arg(), var);
         }
-
-        // Accents
         uint32_t acc_cp = 0;
         bool acc_wide = false;
         if (lookup_accent(cmd, acc_cp, acc_wide))
         {
-            Node* inner = parse_group_arg(true);
-            return make_accent(arena_, acc_cp, inner, acc_wide);
+            return make_accent(arena_, acc_cp, parse_group_arg(), acc_wide);
         }
-
-        // Over/under
-        if (cmd == "overline")
+        for (const auto& ou : kOverUnder)
         {
-            return make_over_under(arena_, OverUnderKind::Overline, parse_group_arg(true), nullptr);
+            if (ou.cmd == cmd)
+            {
+                Node* ann = ou.has_annotation ? parse_group_arg() : nullptr;
+                return make_over_under(arena_, ou.kind, parse_group_arg(), ann);
+            }
         }
-        if (cmd == "underline")
+        for (const auto& st : kStyles)
         {
-            return make_over_under(arena_, OverUnderKind::Underline, parse_group_arg(true), nullptr);
+            if (st.cmd == cmd)
+            {
+                return make_style(arena_, st.style, parse_sequence('}', {}));
+            }
         }
-        if (cmd == "overbrace")
-        {
-            return make_over_under(arena_, OverUnderKind::Overbrace, parse_group_arg(true), nullptr);
-        }
-        if (cmd == "underbrace")
-        {
-            return make_over_under(arena_, OverUnderKind::Underbrace, parse_group_arg(true), nullptr);
-        }
-        if (cmd == "overset")
-        {
-            Node* top = parse_group_arg(true);
-            Node* body = parse_group_arg(true);
-            return make_over_under(arena_, OverUnderKind::Overset, body, top);
-        }
-        if (cmd == "underset")
-        {
-            Node* bot = parse_group_arg(true);
-            Node* body = parse_group_arg(true);
-            return make_over_under(arena_, OverUnderKind::Underset, body, bot);
-        }
-
-        // Style switches
-        if (cmd == "displaystyle")
-        {
-            return make_style(arena_, MathStyle::Display, parse_sequence('}', {}));
-        }
-        if (cmd == "textstyle")
-        {
-            return make_style(arena_, MathStyle::Text, parse_sequence('}', {}));
-        }
-        if (cmd == "scriptstyle")
-        {
-            return make_style(arena_, MathStyle::Script, parse_sequence('}', {}));
-        }
-        if (cmd == "scriptscriptstyle")
-        {
-            return make_style(arena_, MathStyle::ScriptScript, parse_sequence('}', {}));
-        }
-
-        // Environments
         if (cmd == "begin")
         {
             return parse_environment(cmd_off);
         }
-
-        // Delimiter symbols outside \left/\right
         uint32_t dcp = 0;
         if (lookup_delimiter(cmd, dcp) && cmd != "." && cmd != "(" && cmd != ")" && cmd != "[" && cmd != "]")
         {
             return make_symbol(arena_, dcp, AtomClass::Ord, MathVariant::Normal);
         }
-
-        // Known upright operators
         bool has_limits = false;
         if (lookup_operator(cmd, has_limits))
         {
             return make_text(arena_, cmd, MathVariant::Normal, true, AtomClass::Op);
         }
-
-        // Known symbols
         if (const auto* sym = lookup_symbol(cmd))
         {
             return make_symbol(arena_, sym->codepoint, sym->atom_class, sym->variant, sym->is_large_op);
@@ -726,7 +534,7 @@ class LatexParser
 
     Node* parse_environment(size_t begin_off)
     {
-        std::string env = read_braced_raw();
+        const std::string env = read_braced_raw();
         if (!ok_)
         {
             return nullptr;
@@ -738,8 +546,7 @@ class LatexParser
             return nullptr;
         }
 
-        std::vector<std::vector<Node*>> rows;
-        rows.emplace_back();
+        std::vector<std::vector<Node*>> rows(1);
         while (ok_)
         {
             Node* cell = parse_sequence(0, "end", /*stop_on_cell=*/true, /*stop_on_row=*/true);
@@ -750,7 +557,7 @@ class LatexParser
                 ++pos_;
                 continue;
             }
-            if (pos_ < s_.size() && s_[pos_] == '\\' && peek_command_name() == "\\")
+            if (peek_command_name() == "\\")
             {
                 read_command_name();
                 rows.emplace_back();
@@ -760,26 +567,25 @@ class LatexParser
         }
 
         skip_ws();
-        if (pos_ >= s_.size() || s_[pos_] != '\\' || peek_command_name() != "end")
+        if (peek_command_name() != "end")
         {
             fail(begin_off, "expected '\\end{" + env + "}'");
             return nullptr;
         }
         read_command_name();
-        std::string end_env = read_braced_raw();
+        const std::string end_env = read_braced_raw();
         if (end_env != env)
         {
             fail(begin_off, "mismatched '\\end{" + end_env + "}' for '\\begin{" + env + "}'");
             return nullptr;
         }
 
-        // Drop empty trailing row if environment ended with '\\'
+        // Drop empty trailing row if environment ended with '\\'.
         if (rows.size() > 1 && rows.back().size() == 1 && rows.back()[0]->kind == NodeKind::Row &&
             rows.back()[0]->row.count == 0)
         {
             rows.pop_back();
         }
-
         return build_matrix_from_rows(arena_, rows, mspec);
     }
 };

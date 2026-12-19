@@ -163,29 +163,22 @@ struct VulkanRenderer::Impl
         vkEnumerateInstanceLayerProperties(&layer_count, nullptr);
         std::vector<VkLayerProperties> avail_layers(layer_count);
         vkEnumerateInstanceLayerProperties(&layer_count, avail_layers.data());
-        bool has_val_layer = false;
-        for (const auto& lp : avail_layers)
-        {
-            if (std::strcmp(lp.layerName, "VK_LAYER_KHRONOS_validation") == 0)
-            {
-                has_val_layer = true;
-                break;
-            }
-        }
+        const bool has_val_layer = std::any_of(avail_layers.begin(), avail_layers.end(),
+                                               [](const VkLayerProperties& lp)
+                                               {
+                                                   return std::strcmp(lp.layerName, "VK_LAYER_KHRONOS_validation") == 0;
+                                               });
 
         uint32_t ext_count = 0;
         vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, nullptr);
         std::vector<VkExtensionProperties> avail_exts(ext_count);
         vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, avail_exts.data());
-        bool has_debug_utils = false;
-        for (const auto& ep : avail_exts)
-        {
-            if (std::strcmp(ep.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0)
-            {
-                has_debug_utils = true;
-                break;
-            }
-        }
+        const bool has_debug_utils =
+            std::any_of(avail_exts.begin(), avail_exts.end(),
+                        [](const VkExtensionProperties& ep)
+                        {
+                            return std::strcmp(ep.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
+                        });
 
         std::vector<const char*> layers;
         std::vector<const char*> exts;
@@ -292,21 +285,19 @@ struct VulkanRenderer::Impl
             }
 
             int score = 10;
-            if (cfg.prefer_cpu_device && props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+            switch (props.deviceType)
             {
-                score = 100;
-            }
-            else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
-            {
+            case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
                 score = 50;
-            }
-            else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
-            {
+                break;
+            case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
                 score = 30;
-            }
-            else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
-            {
-                score = 15;
+                break;
+            case VK_PHYSICAL_DEVICE_TYPE_CPU:
+                score = cfg.prefer_cpu_device ? 100 : 15;
+                break;
+            default:
+                break;
             }
             if (score > best_score)
             {
@@ -360,34 +351,16 @@ struct VulkanRenderer::Impl
         glyph_ssbo_cap = 16384u;
         rule_ssbo_cap = 4096u;
 
-        auto make_ssbo = [&](VkDeviceSize bytes, VkBuffer& buf, vk_detail::MemoryAllocation& mem, void** mapped)
-        {
-            auto bci = vk_detail::vk_init<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
-            bci.size = bytes;
-            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-            if (vkCreateBuffer(device, &bci, nullptr, &buf) != VK_SUCCESS)
-            {
-                return false;
-            }
-            VkMemoryRequirements reqs{};
-            vkGetBufferMemoryRequirements(device, buf, &reqs);
-            if (!mem_pool.allocate(reqs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                   mem,
-                                   /*force_dedicated=*/true))
-            {
-                return false;
-            }
-            vkBindBufferMemory(device, buf, mem.memory, mem.offset);
-            return vkMapMemory(device, mem.memory, mem.offset, bytes, 0, mapped) == VK_SUCCESS;
-        };
-
+        constexpr VkMemoryPropertyFlags kHostFlags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         void* gm = nullptr;
         void* rm = nullptr;
-        if (!make_ssbo(VkDeviceSize(glyph_ssbo_cap) * sizeof(GlyphGpuInstance), glyph_ssbo, glyph_ssbo_mem, &gm))
-        {
-            return false;
-        }
-        if (!make_ssbo(VkDeviceSize(rule_ssbo_cap) * sizeof(RuleGpuInstance), rule_ssbo, rule_ssbo_mem, &rm))
+        if (!vk_detail::create_buffer(device, mem_pool, VkDeviceSize(glyph_ssbo_cap) * sizeof(GlyphGpuInstance),
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, kHostFlags, glyph_ssbo, glyph_ssbo_mem, &gm,
+                                      /*force_dedicated=*/true) ||
+            !vk_detail::create_buffer(device, mem_pool, VkDeviceSize(rule_ssbo_cap) * sizeof(RuleGpuInstance),
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, kHostFlags, rule_ssbo, rule_ssbo_mem, &rm,
+                                      /*force_dedicated=*/true))
         {
             return false;
         }
@@ -592,39 +565,12 @@ struct VulkanRenderer::Impl
     EquationTexture alloc_texture_resource(uint32_t w, uint32_t h, float baseline_y_px, float font_size_px)
     {
         EquationTexture tex{};
-        auto ici = vk_detail::vk_init<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
-        ici.imageType = VK_IMAGE_TYPE_2D;
-        ici.format = VK_FORMAT_R8G8B8A8_UNORM;
-        ici.extent = {w, h, 1};
-        ici.mipLevels = 1;
-        ici.arrayLayers = 1;
-        ici.samples = VK_SAMPLE_COUNT_1_BIT;
-        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vkCreateImage(device, &ici, nullptr, &tex.image) != VK_SUCCESS)
-        {
-            return {};
-        }
-        VkMemoryRequirements reqs{};
-        vkGetImageMemoryRequirements(device, tex.image, &reqs);
         vk_detail::MemoryAllocation mem{};
-        if (!mem_pool.allocate(reqs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem))
+        if (!vk_detail::create_image_2d(device, mem_pool, w, h, VK_FORMAT_R8G8B8A8_UNORM,
+                                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                        tex.image, tex.view, mem))
         {
-            vkDestroyImage(device, tex.image, nullptr);
-            return {};
-        }
-        vkBindImageMemory(device, tex.image, mem.memory, mem.offset);
-
-        auto vci = vk_detail::vk_init<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
-        vci.image = tex.image;
-        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vci.format = VK_FORMAT_R8G8B8A8_UNORM;
-        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(device, &vci, nullptr, &tex.view) != VK_SUCCESS)
-        {
-            vkDestroyImage(device, tex.image, nullptr);
-            mem_pool.free(mem);
             return {};
         }
 
@@ -806,6 +752,16 @@ bool VulkanRenderer::init(const MathFont& font, const VulkanConfig& cfg, std::st
         }
     }
 
+    auto fail = [&](const char* msg) -> bool
+    {
+        if (err)
+        {
+            *err = msg;
+        }
+        shutdown();
+        return false;
+    };
+
     const VkDeviceSize block_bytes =
         static_cast<VkDeviceSize>(std::max<uint32_t>(4u, cfg.memory_block_mb)) * 1024ull * 1024ull;
     impl_->mem_pool.init(impl_->phys, impl_->device, block_bytes);
@@ -815,12 +771,7 @@ bool VulkanRenderer::init(const MathFont& font, const VulkanConfig& cfg, std::st
     cpci.queueFamilyIndex = impl_->queue_family;
     if (vkCreateCommandPool(impl_->device, &cpci, nullptr, &impl_->cmd_pool) != VK_SUCCESS)
     {
-        if (err)
-        {
-            *err = "vkCreateCommandPool failed";
-        }
-        shutdown();
-        return false;
+        return fail("vkCreateCommandPool failed");
     }
 
     auto cbai = vk_detail::vk_init<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
@@ -829,53 +780,26 @@ bool VulkanRenderer::init(const MathFont& font, const VulkanConfig& cfg, std::st
     cbai.commandBufferCount = 1;
     if (vkAllocateCommandBuffers(impl_->device, &cbai, &impl_->cmd_buf) != VK_SUCCESS)
     {
-        if (err)
-        {
-            *err = "vkAllocateCommandBuffers failed";
-        }
-        shutdown();
-        return false;
+        return fail("vkAllocateCommandBuffers failed");
     }
 
     auto fci = vk_detail::vk_init<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
     if (vkCreateFence(impl_->device, &fci, nullptr, &impl_->fence) != VK_SUCCESS)
     {
-        if (err)
-        {
-            *err = "vkCreateFence failed";
-        }
-        shutdown();
-        return false;
+        return fail("vkCreateFence failed");
     }
 
     if (!impl_->atlas.init(impl_->device, impl_->mem_pool, &font, cfg.glyph_atlas_size))
     {
-        if (err)
-        {
-            *err = "glyph atlas initialization failed";
-        }
-        shutdown();
-        return false;
+        return fail("glyph atlas initialization failed");
     }
-
     if (!impl_->create_ssbos())
     {
-        if (err)
-        {
-            *err = "instance SSBO initialization failed";
-        }
-        shutdown();
-        return false;
+        return fail("instance SSBO initialization failed");
     }
-
     if (!impl_->create_pipelines())
     {
-        if (err)
-        {
-            *err = "Vulkan graphics pipeline creation failed";
-        }
-        shutdown();
-        return false;
+        return fail("Vulkan graphics pipeline creation failed");
     }
 
     impl_->initialized = true;
@@ -895,69 +819,36 @@ void VulkanRenderer::shutdown()
 
         for (auto& [handle, rec] : impl_->textures)
         {
-            if (rec.view != VK_NULL_HANDLE)
-            {
-                vkDestroyImageView(dev, rec.view, nullptr);
-            }
-            if (rec.image != VK_NULL_HANDLE)
-            {
-                vkDestroyImage(dev, rec.image, nullptr);
-            }
+            vkDestroyImageView(dev, rec.view, nullptr);
+            vkDestroyImage(dev, rec.image, nullptr);
             impl_->mem_pool.free(rec.mem);
         }
         impl_->textures.clear();
 
-        if (impl_->glyph_pipeline != VK_NULL_HANDLE)
-        {
-            vkDestroyPipeline(dev, impl_->glyph_pipeline, nullptr);
-        }
-        if (impl_->rule_pipeline != VK_NULL_HANDLE)
-        {
-            vkDestroyPipeline(dev, impl_->rule_pipeline, nullptr);
-        }
-        if (impl_->pipe_layout != VK_NULL_HANDLE)
-        {
-            vkDestroyPipelineLayout(dev, impl_->pipe_layout, nullptr);
-        }
-        if (impl_->desc_pool != VK_NULL_HANDLE)
-        {
-            vkDestroyDescriptorPool(dev, impl_->desc_pool, nullptr);
-        }
-        if (impl_->desc_layout != VK_NULL_HANDLE)
-        {
-            vkDestroyDescriptorSetLayout(dev, impl_->desc_layout, nullptr);
-        }
+        vkDestroyPipeline(dev, impl_->glyph_pipeline, nullptr);
+        vkDestroyPipeline(dev, impl_->rule_pipeline, nullptr);
+        vkDestroyPipelineLayout(dev, impl_->pipe_layout, nullptr);
+        vkDestroyDescriptorPool(dev, impl_->desc_pool, nullptr);
+        vkDestroyDescriptorSetLayout(dev, impl_->desc_layout, nullptr);
 
         if (impl_->glyph_ssbo_ptr)
         {
             vkUnmapMemory(dev, impl_->glyph_ssbo_mem.memory);
         }
-        if (impl_->glyph_ssbo != VK_NULL_HANDLE)
-        {
-            vkDestroyBuffer(dev, impl_->glyph_ssbo, nullptr);
-        }
+        vkDestroyBuffer(dev, impl_->glyph_ssbo, nullptr);
         impl_->mem_pool.free(impl_->glyph_ssbo_mem);
 
         if (impl_->rule_ssbo_ptr)
         {
             vkUnmapMemory(dev, impl_->rule_ssbo_mem.memory);
         }
-        if (impl_->rule_ssbo != VK_NULL_HANDLE)
-        {
-            vkDestroyBuffer(dev, impl_->rule_ssbo, nullptr);
-        }
+        vkDestroyBuffer(dev, impl_->rule_ssbo, nullptr);
         impl_->mem_pool.free(impl_->rule_ssbo_mem);
 
         impl_->atlas.shutdown(dev, impl_->mem_pool);
 
-        if (impl_->fence != VK_NULL_HANDLE)
-        {
-            vkDestroyFence(dev, impl_->fence, nullptr);
-        }
-        if (impl_->cmd_pool != VK_NULL_HANDLE)
-        {
-            vkDestroyCommandPool(dev, impl_->cmd_pool, nullptr);
-        }
+        vkDestroyFence(dev, impl_->fence, nullptr);
+        vkDestroyCommandPool(dev, impl_->cmd_pool, nullptr);
 
         impl_->mem_pool.shutdown();
 
@@ -1121,24 +1012,14 @@ ImageRGBA VulkanRenderer::readback_rgba(const EquationTexture& tex)
     }
 
     const VkDeviceSize byte_size = static_cast<VkDeviceSize>(tex.width) * static_cast<VkDeviceSize>(tex.height) * 4ull;
-    auto bci = vk_detail::vk_init<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
-    bci.size = byte_size;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     VkBuffer read_buf = VK_NULL_HANDLE;
-    if (vkCreateBuffer(impl_->device, &bci, nullptr, &read_buf) != VK_SUCCESS)
-    {
-        return img;
-    }
-    VkMemoryRequirements reqs{};
-    vkGetBufferMemoryRequirements(impl_->device, read_buf, &reqs);
     vk_detail::MemoryAllocation mem{};
-    if (!impl_->mem_pool.allocate(reqs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, mem,
-                                  /*force_dedicated=*/true))
+    if (!vk_detail::create_buffer(impl_->device, impl_->mem_pool, byte_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, read_buf,
+                                  mem, nullptr, /*force_dedicated=*/true))
     {
-        vkDestroyBuffer(impl_->device, read_buf, nullptr);
         return img;
     }
-    vkBindBufferMemory(impl_->device, read_buf, mem.memory, mem.offset);
 
     vkResetCommandBuffer(impl_->cmd_buf, 0);
     auto cbbi = vk_detail::vk_init<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);

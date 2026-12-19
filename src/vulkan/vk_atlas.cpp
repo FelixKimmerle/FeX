@@ -20,35 +20,8 @@ bool GlyphAtlas::init(VkDevice device, DeviceMemoryPool& pool, const MathFont* f
     font_ = font;
     atlas_size_ = std::max<uint32_t>(256u, atlas_size);
 
-    auto ici = vk_init<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
-    ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = VK_FORMAT_R8_UNORM;
-    ici.extent = {atlas_size_, atlas_size_, 1};
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (vkCreateImage(device, &ici, nullptr, &image_) != VK_SUCCESS)
-    {
-        return false;
-    }
-
-    VkMemoryRequirements reqs{};
-    vkGetImageMemoryRequirements(device, image_, &reqs);
-    if (!pool.allocate(reqs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, image_mem_))
-    {
-        return false;
-    }
-    vkBindImageMemory(device, image_, image_mem_.memory, image_mem_.offset);
-
-    auto vci = vk_init<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
-    vci.image = image_;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format = VK_FORMAT_R8_UNORM;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vkCreateImageView(device, &vci, nullptr, &view_) != VK_SUCCESS)
+    if (!create_image_2d(device, pool, atlas_size_, atlas_size_, VK_FORMAT_R8_UNORM,
+                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, image_, view_, image_mem_))
     {
         return false;
     }
@@ -82,27 +55,15 @@ void GlyphAtlas::shutdown(VkDevice device, DeviceMemoryPool& pool)
 {
     if (device != VK_NULL_HANDLE)
     {
-        if (sampler_ != VK_NULL_HANDLE)
-        {
-            vkDestroySampler(device, sampler_, nullptr);
-        }
-        if (view_ != VK_NULL_HANDLE)
-        {
-            vkDestroyImageView(device, view_, nullptr);
-        }
-        if (image_ != VK_NULL_HANDLE)
-        {
-            vkDestroyImage(device, image_, nullptr);
-        }
+        vkDestroySampler(device, sampler_, nullptr);
+        vkDestroyImageView(device, view_, nullptr);
+        vkDestroyImage(device, image_, nullptr);
         if (staging_ptr_)
         {
             vkUnmapMemory(device, staging_mem_.memory);
             staging_ptr_ = nullptr;
         }
-        if (staging_buf_ != VK_NULL_HANDLE)
-        {
-            vkDestroyBuffer(device, staging_buf_, nullptr);
-        }
+        vkDestroyBuffer(device, staging_buf_, nullptr);
     }
     pool.free(image_mem_);
     pool.free(staging_mem_);
@@ -125,42 +86,22 @@ bool GlyphAtlas::ensure_staging_capacity(VkDevice device, DeviceMemoryPool& pool
         return true;
     }
     const VkDeviceSize new_size = std::max(needed, staging_size_ * 2);
-    auto bci = vk_init<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
-    bci.size = new_size;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     VkBuffer new_buf = VK_NULL_HANDLE;
-    if (vkCreateBuffer(device, &bci, nullptr, &new_buf) != VK_SUCCESS)
-    {
-        return false;
-    }
-    VkMemoryRequirements reqs{};
-    vkGetBufferMemoryRequirements(device, new_buf, &reqs);
     MemoryAllocation new_mem{};
-    if (!pool.allocate(reqs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, new_mem,
-                       /*force_dedicated=*/true))
-    {
-        vkDestroyBuffer(device, new_buf, nullptr);
-        return false;
-    }
-    vkBindBufferMemory(device, new_buf, new_mem.memory, new_mem.offset);
     void* mapped = nullptr;
-    if (vkMapMemory(device, new_mem.memory, new_mem.offset, new_size, 0, &mapped) != VK_SUCCESS)
+    if (!create_buffer(device, pool, new_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, new_buf, new_mem,
+                       &mapped, /*force_dedicated=*/true))
     {
-        vkDestroyBuffer(device, new_buf, nullptr);
-        pool.free(new_mem);
         return false;
     }
 
-    // Note: staging buffer is allocated dedicated or only resized cleanly before recording new copies.
     if (staging_ptr_)
     {
         vkUnmapMemory(device, staging_mem_.memory);
     }
-    if (staging_buf_ != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(device, staging_buf_, nullptr);
-        pool.free(staging_mem_);
-    }
+    vkDestroyBuffer(device, staging_buf_, nullptr);
+    pool.free(staging_mem_);
 
     staging_buf_ = new_buf;
     staging_mem_ = new_mem;

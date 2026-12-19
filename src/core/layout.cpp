@@ -81,63 +81,50 @@ MathStyle cramp(MathStyle s)
     return static_cast<MathStyle>(static_cast<uint8_t>(s) | 1u);
 }
 
+// Indexed by MathStyle (Display, Display', Text, Text', Script, Script', ScriptScript, ScriptScript').
+constexpr MathStyle kSupStyle[8] = {
+    MathStyle::Script,       MathStyle::ScriptCramped,       MathStyle::Script,       MathStyle::ScriptCramped,
+    MathStyle::ScriptScript, MathStyle::ScriptScriptCramped, MathStyle::ScriptScript, MathStyle::ScriptScriptCramped,
+};
+constexpr MathStyle kSubStyle[8] = {
+    MathStyle::ScriptCramped,       MathStyle::ScriptCramped,       MathStyle::ScriptCramped,
+    MathStyle::ScriptCramped,       MathStyle::ScriptScriptCramped, MathStyle::ScriptScriptCramped,
+    MathStyle::ScriptScriptCramped, MathStyle::ScriptScriptCramped,
+};
+constexpr MathStyle kFracNumStyle[8] = {
+    MathStyle::Text,
+    MathStyle::TextCramped,
+    MathStyle::Script,
+    MathStyle::ScriptCramped,
+    MathStyle::ScriptScriptCramped,
+    MathStyle::ScriptScriptCramped,
+    MathStyle::ScriptScriptCramped,
+    MathStyle::ScriptScriptCramped,
+};
+constexpr MathStyle kFracDenStyle[8] = {
+    MathStyle::TextCramped,         MathStyle::TextCramped,         MathStyle::ScriptCramped,
+    MathStyle::ScriptCramped,       MathStyle::ScriptScriptCramped, MathStyle::ScriptScriptCramped,
+    MathStyle::ScriptScriptCramped, MathStyle::ScriptScriptCramped,
+};
+
 MathStyle sup_style(MathStyle s)
 {
-    const bool c = is_cramped(s);
-    switch (s)
-    {
-    case MathStyle::Display:
-    case MathStyle::DisplayCramped:
-    case MathStyle::Text:
-    case MathStyle::TextCramped:
-        return c ? MathStyle::ScriptCramped : MathStyle::Script;
-    default:
-        return c ? MathStyle::ScriptScriptCramped : MathStyle::ScriptScript;
-    }
+    return kSupStyle[static_cast<size_t>(s)];
 }
 
 MathStyle sub_style(MathStyle s)
 {
-    switch (s)
-    {
-    case MathStyle::Display:
-    case MathStyle::DisplayCramped:
-    case MathStyle::Text:
-    case MathStyle::TextCramped:
-        return MathStyle::ScriptCramped;
-    default:
-        return MathStyle::ScriptScriptCramped;
-    }
+    return kSubStyle[static_cast<size_t>(s)];
 }
 
 MathStyle frac_num_style(MathStyle s)
 {
-    switch (s)
-    {
-    case MathStyle::Display:
-    case MathStyle::DisplayCramped:
-        return is_cramped(s) ? MathStyle::TextCramped : MathStyle::Text;
-    case MathStyle::Text:
-    case MathStyle::TextCramped:
-        return is_cramped(s) ? MathStyle::ScriptCramped : MathStyle::Script;
-    default:
-        return MathStyle::ScriptScriptCramped;
-    }
+    return kFracNumStyle[static_cast<size_t>(s)];
 }
 
 MathStyle frac_den_style(MathStyle s)
 {
-    switch (s)
-    {
-    case MathStyle::Display:
-    case MathStyle::DisplayCramped:
-        return MathStyle::TextCramped;
-    case MathStyle::Text:
-    case MathStyle::TextCramped:
-        return MathStyle::ScriptCramped;
-    default:
-        return MathStyle::ScriptScriptCramped;
-    }
+    return kFracDenStyle[static_cast<size_t>(s)];
 }
 
 // TeX spacing table in mu (18 mu = 1 em). Negative value means only in Display/Text styles.
@@ -186,21 +173,13 @@ class LayoutEngine
 
     float style_scale(MathStyle s) const
     {
-        switch (s)
+        if (s <= MathStyle::TextCramped)
         {
-        case MathStyle::Display:
-        case MathStyle::DisplayCramped:
-        case MathStyle::Text:
-        case MathStyle::TextCramped:
             return 1.0f;
-        case MathStyle::Script:
-        case MathStyle::ScriptCramped:
-            return static_cast<float>(mc_.script_percent_scale_down) / 100.0f;
-        case MathStyle::ScriptScript:
-        case MathStyle::ScriptScriptCramped:
-            return static_cast<float>(mc_.script_script_percent_scale_down) / 100.0f;
         }
-        return 1.0f;
+        const int16_t pct =
+            (s <= MathStyle::ScriptCramped) ? mc_.script_percent_scale_down : mc_.script_script_percent_scale_down;
+        return static_cast<float>(pct) / 100.0f;
     }
 
     float mu_to_em(float mu, MathStyle s) const
@@ -334,6 +313,79 @@ class LayoutEngine
         return out;
     }
 
+    Box assemble_glyph_parts(const GlyphConstruction& gc, float target, float scale, bool vertical, bool center_on_axis,
+                             AtomClass cls) const
+    {
+        const float inv_upm = 1.0f / static_cast<float>(mc_.units_per_em);
+        const float min_overlap = font_.min_connector_overlap_em() * scale;
+        const size_t repeat = choose_assembly_repeat(gc.assembly, target, inv_upm, scale, min_overlap);
+
+        Box ab;
+        ab.atom_class = cls;
+        float cursor = 0.0f;
+        bool first = true;
+        float prev_end = 0.0f;
+        float max_w = 0.0f;
+        float min_y = 0.0f;
+        float max_y = 0.0f;
+
+        for (const auto& part : gc.assembly)
+        {
+            const size_t copies = part.is_extender ? repeat : 1;
+            for (size_t k = 0; k < copies; ++k)
+            {
+                const GlyphMetrics pm = font_.glyph_metrics(part.glyph_id);
+                const float full = static_cast<float>(part.full_advance) * inv_upm * scale;
+                const float sc = static_cast<float>(part.start_connector) * inv_upm * scale;
+                const float ec = static_cast<float>(part.end_connector) * inv_upm * scale;
+                if (!first)
+                {
+                    const float max_ov = std::min(prev_end, sc);
+                    cursor -= std::max(std::min(max_ov, min_overlap), max_ov * 0.5f);
+                }
+                if (vertical)
+                {
+                    ab.glyphs.push_back(GlyphInstance{part.glyph_id, 0.0f, cursor - pm.y0_em * scale, scale, color_});
+                    max_w = std::max(max_w, pm.advance_em * scale);
+                    if (first)
+                    {
+                        min_y = cursor;
+                    }
+                    max_y = std::max(max_y, cursor + full);
+                }
+                else
+                {
+                    ab.glyphs.push_back(GlyphInstance{part.glyph_id, cursor, 0.0f, scale, color_});
+                    ab.include_y_range(pm.y1_em * scale, pm.y0_em * scale);
+                }
+                cursor += full;
+                prev_end = ec;
+                first = false;
+            }
+        }
+
+        if (!vertical)
+        {
+            ab.width = cursor;
+            return ab;
+        }
+        ab.width = max_w;
+        ab.italic_corr = static_cast<float>(gc.italic_correction) * inv_upm * scale;
+        if (center_on_axis)
+        {
+            const float dy = mc_.to_em(mc_.axis_height) * scale - 0.5f * (min_y + max_y);
+            ab.shift(0.0f, dy);
+            ab.ascent = std::max(0.0f, max_y + dy);
+            ab.descent = std::max(0.0f, -(min_y + dy));
+        }
+        else
+        {
+            ab.ascent = std::max(0.0f, max_y - min_y);
+            ab.descent = 0.0f;
+        }
+        return ab;
+    }
+
     // Builds a vertical glyph variant or multi-piece GlyphAssembly at least `target_h` em tall,
     // centered on `axis_height` (or anchored at bottom=0 if center_on_axis == false).
     Box build_vertical_glyph(uint32_t cp, float target_h, float scale, bool center_on_axis, AtomClass cls) const
@@ -346,14 +398,11 @@ class LayoutEngine
             return fallback;
         }
 
-        const auto* gc = font_.vertical_construction(base_gid);
-        if (gc)
+        if (const auto* gc = font_.vertical_construction(base_gid))
         {
-            // 1. Try pre-drawn size variants (smallest one >= target_h)
             for (const auto& v : gc->variants)
             {
-                const float vh = mc_.to_em_u(v.advance) * scale;
-                if (vh + 1e-4f >= target_h)
+                if (mc_.to_em_u(v.advance) * scale + 1e-4f >= target_h)
                 {
                     Box vb = make_glyph_box(v.glyph_id, scale, cls);
                     if (center_on_axis)
@@ -363,79 +412,17 @@ class LayoutEngine
                     return vb;
                 }
             }
-
-            // 2. Multi-piece GlyphAssembly
             if (!gc->assembly.empty())
             {
-                const float inv_upm = 1.0f / static_cast<float>(mc_.units_per_em);
-                const float min_overlap = font_.min_connector_overlap_em() * scale;
-                const size_t repeat = choose_assembly_repeat(gc->assembly, target_h, inv_upm, scale, min_overlap);
-
-                Box ab;
-                ab.atom_class = cls;
-                float cursor_y = 0.0f;
-                bool first = true;
-                float prev_end = 0.0f;
-                float max_w = 0.0f;
-                float min_y = 0.0f;
-                float max_y = 0.0f;
-
-                for (const auto& part : gc->assembly)
-                {
-                    const size_t copies = part.is_extender ? repeat : 1;
-                    for (size_t k = 0; k < copies; ++k)
-                    {
-                        const GlyphMetrics pm = font_.glyph_metrics(part.glyph_id);
-                        const float full = static_cast<float>(part.full_advance) * inv_upm * scale;
-                        const float sc = static_cast<float>(part.start_connector) * inv_upm * scale;
-                        const float ec = static_cast<float>(part.end_connector) * inv_upm * scale;
-                        if (!first)
-                        {
-                            const float max_ov = std::min(prev_end, sc);
-                            const float ov = std::max(std::min(max_ov, min_overlap), max_ov * 0.5f);
-                            cursor_y -= ov;
-                        }
-                        const float y_off = cursor_y - pm.y0_em * scale;
-                        ab.glyphs.push_back(GlyphInstance{part.glyph_id, 0.0f, y_off, scale, color_});
-                        max_w = std::max(max_w, pm.advance_em * scale);
-                        if (first)
-                        {
-                            min_y = cursor_y;
-                        }
-                        max_y = std::max(max_y, cursor_y + full);
-                        cursor_y += full;
-                        prev_end = ec;
-                        first = false;
-                    }
-                }
-
-                ab.width = max_w;
-                ab.italic_corr = static_cast<float>(gc->italic_correction) * inv_upm * scale;
-                const float total_h = max_y - min_y;
-                if (center_on_axis)
-                {
-                    const float axis = mc_.to_em(mc_.axis_height) * scale;
-                    const float dy = axis - 0.5f * (min_y + max_y);
-                    ab.shift(0.0f, dy);
-                    ab.ascent = std::max(0.0f, max_y + dy);
-                    ab.descent = std::max(0.0f, -(min_y + dy));
-                }
-                else
-                {
-                    ab.ascent = std::max(0.0f, total_h);
-                    ab.descent = 0.0f;
-                }
-                return ab;
+                return assemble_glyph_parts(*gc, target_h, scale, /*vertical=*/true, center_on_axis, cls);
             }
         }
 
-        // Fallback: largest variant or scaled base glyph
         Box b = make_glyph_box(base_gid, scale, cls);
         const float cur_h = b.ascent + b.descent;
         if (cur_h > 1e-4f && target_h > cur_h * 1.15f)
         {
-            const float s_extra = target_h / cur_h;
-            b = make_glyph_box(base_gid, scale * s_extra, cls);
+            b = make_glyph_box(base_gid, scale * (target_h / cur_h), cls);
         }
         if (center_on_axis)
         {
@@ -452,51 +439,18 @@ class LayoutEngine
         {
             return {};
         }
-        const auto* gc = font_.horizontal_construction(base_gid);
-        if (gc)
+        if (const auto* gc = font_.horizontal_construction(base_gid))
         {
             for (const auto& v : gc->variants)
             {
-                const float vw = mc_.to_em_u(v.advance) * scale;
-                if (vw + 1e-4f >= target_w)
+                if (mc_.to_em_u(v.advance) * scale + 1e-4f >= target_w)
                 {
                     return make_glyph_box(v.glyph_id, scale, cls);
                 }
             }
             if (!gc->assembly.empty())
             {
-                const float inv_upm = 1.0f / static_cast<float>(mc_.units_per_em);
-                const float min_overlap = font_.min_connector_overlap_em() * scale;
-                const size_t repeat = choose_assembly_repeat(gc->assembly, target_w, inv_upm, scale, min_overlap);
-                Box ab;
-                ab.atom_class = cls;
-                float cursor_x = 0.0f;
-                bool first = true;
-                float prev_end = 0.0f;
-                for (const auto& part : gc->assembly)
-                {
-                    const size_t copies = part.is_extender ? repeat : 1;
-                    for (size_t k = 0; k < copies; ++k)
-                    {
-                        const GlyphMetrics pm = font_.glyph_metrics(part.glyph_id);
-                        const float full = static_cast<float>(part.full_advance) * inv_upm * scale;
-                        const float sc = static_cast<float>(part.start_connector) * inv_upm * scale;
-                        const float ec = static_cast<float>(part.end_connector) * inv_upm * scale;
-                        if (!first)
-                        {
-                            const float max_ov = std::min(prev_end, sc);
-                            const float ov = std::max(std::min(max_ov, min_overlap), max_ov * 0.5f);
-                            cursor_x -= ov;
-                        }
-                        ab.glyphs.push_back(GlyphInstance{part.glyph_id, cursor_x, 0.0f, scale, color_});
-                        ab.include_y_range(pm.y1_em * scale, pm.y0_em * scale);
-                        cursor_x += full;
-                        prev_end = ec;
-                        first = false;
-                    }
-                }
-                ab.width = cursor_x;
-                return ab;
+                return assemble_glyph_parts(*gc, target_w, scale, /*vertical=*/false, false, cls);
             }
             if (!gc->variants.empty())
             {
@@ -797,24 +751,15 @@ class LayoutEngine
         const Node* base_node = n->scripts.base;
         Box base = layout_node(base_node, s);
 
-        bool use_limits = false;
-        if (n->scripts.limits == LimitsMode::Limits)
-        {
-            use_limits = true;
-        }
-        else if (n->scripts.limits == LimitsMode::NoLimits)
-        {
-            use_limits = false;
-        }
-        else if (is_display_style(s) && detail::is_default_limits_base(base_node))
-        {
-            use_limits = true;
-        }
+        const bool use_limits =
+            (n->scripts.limits == LimitsMode::Limits) ||
+            (n->scripts.limits == LimitsMode::Auto && is_display_style(s) && detail::is_default_limits_base(base_node));
+
+        Box sup_b = n->scripts.sup ? layout_node(n->scripts.sup, sup_style(s)) : Box{};
+        Box sub_b = n->scripts.sub ? layout_node(n->scripts.sub, sub_style(s)) : Box{};
 
         if (use_limits)
         {
-            Box sup_b = n->scripts.sup ? layout_node(n->scripts.sup, sup_style(s)) : Box{};
-            Box sub_b = n->scripts.sub ? layout_node(n->scripts.sub, sub_style(s)) : Box{};
             const float ic = base.italic_corr;
             const float max_w = std::max({base.width, sup_b.width, sub_b.width});
 
@@ -848,8 +793,6 @@ class LayoutEngine
         }
 
         // Standard side-scripts (TeX Rule 18)
-        Box sup_b = n->scripts.sup ? layout_node(n->scripts.sup, sup_style(s)) : Box{};
-        Box sub_b = n->scripts.sub ? layout_node(n->scripts.sub, sub_style(s)) : Box{};
         const float space_after = mc_.to_em(mc_.space_after_script) * sc;
         const bool is_char = (base_node && base_node->kind == NodeKind::Symbol && !base_node->symbol.is_large_op);
 
@@ -979,82 +922,61 @@ class LayoutEngine
         return out;
     }
 
+    static void stack_centered(Box& out, const Box& extra, bool over, float gap)
+    {
+        const float w = std::max(out.width, extra.width);
+        if (w > out.width)
+        {
+            out.shift(0.5f * (w - out.width), 0.0f);
+        }
+        const float y = over ? (out.ascent + gap + extra.descent) : -(out.descent + gap + extra.ascent);
+        out.append(extra, 0.5f * (w - extra.width), y);
+        out.ascent = std::max(out.ascent, y + extra.ascent);
+        out.descent = std::max(out.descent, -(y - extra.descent));
+        out.width = w;
+    }
+
     Box layout_over_under(const Node* n, MathStyle s) const
     {
+        const OverUnderKind kind = n->over_under.op_kind;
         const float sc = style_scale(s);
-        Box body = layout_node(n->over_under.body, n->over_under.op_kind == OverUnderKind::Overline ? cramp(s) : s);
-
-        Box out;
+        Box out = layout_node(n->over_under.body, kind == OverUnderKind::Overline ? cramp(s) : s);
         out.atom_class = n->atom_class;
 
-        if (n->over_under.op_kind == OverUnderKind::Overline)
+        if (kind == OverUnderKind::Overline || kind == OverUnderKind::Underline)
         {
-            const float gap = mc_.to_em(mc_.overbar_vertical_gap) * sc;
-            const float t = mc_.to_em(mc_.overbar_rule_thickness) * sc;
-            const float extra = mc_.to_em(mc_.overbar_extra_ascender) * sc;
-            out.append(body, 0.0f, 0.0f);
-            out.rules.push_back(RuleRect{0.0f, body.ascent + gap, body.width, t, color_});
-            out.width = body.width;
-            out.ascent = body.ascent + gap + t + extra;
-            out.descent = body.descent;
-            return out;
-        }
-        if (n->over_under.op_kind == OverUnderKind::Underline)
-        {
-            const float gap = mc_.to_em(mc_.underbar_vertical_gap) * sc;
-            const float t = mc_.to_em(mc_.underbar_rule_thickness) * sc;
-            const float extra = mc_.to_em(mc_.underbar_extra_descender) * sc;
-            out.append(body, 0.0f, 0.0f);
-            out.rules.push_back(RuleRect{0.0f, -(body.descent + gap + t), body.width, t, color_});
-            out.width = body.width;
-            out.ascent = body.ascent;
-            out.descent = body.descent + gap + t + extra;
-            return out;
-        }
-        if (n->over_under.op_kind == OverUnderKind::Overbrace || n->over_under.op_kind == OverUnderKind::Underbrace)
-        {
-            const bool over = n->over_under.op_kind == OverUnderKind::Overbrace;
-            const uint32_t brace_cp = over ? 0x23DEu : 0x23DFu;
-            Box br = build_horizontal_glyph(brace_cp, body.width, sc, AtomClass::Ord);
+            const bool over = kind == OverUnderKind::Overline;
             const float gap = mc_.to_em(over ? mc_.overbar_vertical_gap : mc_.underbar_vertical_gap) * sc;
-            const float w = std::max(body.width, br.width);
-            out.append(body, 0.5f * (w - body.width), 0.0f);
-            float br_y = over ? (body.ascent + gap + br.descent) : -(body.descent + gap + br.ascent);
-            out.append(br, 0.5f * (w - br.width), br_y);
-            out.ascent = over ? (br_y + br.ascent) : body.ascent;
-            out.descent = over ? body.descent : -(br_y - br.descent);
-            if (n->over_under.annotation)
+            const float t = mc_.to_em(over ? mc_.overbar_rule_thickness : mc_.underbar_rule_thickness) * sc;
+            const float extra = mc_.to_em(over ? mc_.overbar_extra_ascender : mc_.underbar_extra_descender) * sc;
+            const float rule_y = over ? (out.ascent + gap) : -(out.descent + gap + t);
+            out.rules.push_back(RuleRect{0.0f, rule_y, out.width, t, color_});
+            if (over)
             {
-                Box ann = layout_node(n->over_under.annotation, MathStyle::Script);
-                const float w2 = std::max(w, ann.width);
-                if (w2 > w)
-                {
-                    out.shift(0.5f * (w2 - w), 0.0f);
-                }
-                const float ann_y = over ? (out.ascent + gap + ann.descent) : -(out.descent + gap + ann.ascent);
-                out.append(ann, 0.5f * (w2 - ann.width), ann_y);
-                out.ascent = std::max(out.ascent, ann_y + ann.ascent);
-                out.descent = std::max(out.descent, -(ann_y - ann.descent));
-                out.width = w2;
+                out.ascent += gap + t + extra;
             }
             else
             {
-                out.width = w;
+                out.descent += gap + t + extra;
+            }
+            return out;
+        }
+        if (kind == OverUnderKind::Overbrace || kind == OverUnderKind::Underbrace)
+        {
+            const bool over = kind == OverUnderKind::Overbrace;
+            const float gap = mc_.to_em(over ? mc_.overbar_vertical_gap : mc_.underbar_vertical_gap) * sc;
+            stack_centered(out, build_horizontal_glyph(over ? 0x23DEu : 0x23DFu, out.width, sc, AtomClass::Ord), over,
+                           gap);
+            if (n->over_under.annotation)
+            {
+                stack_centered(out, layout_node(n->over_under.annotation, MathStyle::Script), over, gap);
             }
             return out;
         }
 
-        // Overset / Underset
-        const bool over = n->over_under.op_kind == OverUnderKind::Overset;
-        Box ann = layout_node(n->over_under.annotation, MathStyle::Script);
+        const bool over = kind == OverUnderKind::Overset;
         const float gap = mc_.to_em(over ? mc_.upper_limit_gap_min : mc_.lower_limit_gap_min) * sc;
-        const float w = std::max(body.width, ann.width);
-        out.append(body, 0.5f * (w - body.width), 0.0f);
-        const float ann_y = over ? (body.ascent + gap + ann.descent) : -(body.descent + gap + ann.ascent);
-        out.append(ann, 0.5f * (w - ann.width), ann_y);
-        out.width = w;
-        out.ascent = std::max(body.ascent, ann_y + ann.ascent);
-        out.descent = std::max(body.descent, -(ann_y - ann.descent));
+        stack_centered(out, layout_node(n->over_under.annotation, MathStyle::Script), over, gap);
         return out;
     }
 

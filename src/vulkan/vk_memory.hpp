@@ -99,4 +99,82 @@ class DeviceMemoryPool
     std::vector<Block> blocks_;
 };
 
+inline bool create_buffer(VkDevice device, DeviceMemoryPool& pool, VkDeviceSize size, VkBufferUsageFlags usage,
+                          VkMemoryPropertyFlags props, VkBuffer& out_buf, MemoryAllocation& out_mem,
+                          void** out_mapped = nullptr, bool force_dedicated = false)
+{
+    auto bci = vk_init<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+    bci.size = size;
+    bci.usage = usage;
+    VkBuffer buf = VK_NULL_HANDLE;
+    if (vkCreateBuffer(device, &bci, nullptr, &buf) != VK_SUCCESS)
+    {
+        return false;
+    }
+    VkMemoryRequirements reqs{};
+    vkGetBufferMemoryRequirements(device, buf, &reqs);
+    MemoryAllocation mem{};
+    if (!pool.allocate(reqs, props, mem, force_dedicated))
+    {
+        vkDestroyBuffer(device, buf, nullptr);
+        return false;
+    }
+    vkBindBufferMemory(device, buf, mem.memory, mem.offset);
+    if (out_mapped && vkMapMemory(device, mem.memory, mem.offset, size, 0, out_mapped) != VK_SUCCESS)
+    {
+        vkDestroyBuffer(device, buf, nullptr);
+        pool.free(mem);
+        return false;
+    }
+    out_buf = buf;
+    out_mem = mem;
+    return true;
+}
+
+inline bool create_image_2d(VkDevice device, DeviceMemoryPool& pool, uint32_t w, uint32_t h, VkFormat fmt,
+                            VkImageUsageFlags usage, VkImage& out_img, VkImageView& out_view, MemoryAllocation& out_mem)
+{
+    auto ici = vk_init<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt;
+    ici.extent = {w, h, 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = usage;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage img = VK_NULL_HANDLE;
+    if (vkCreateImage(device, &ici, nullptr, &img) != VK_SUCCESS)
+    {
+        return false;
+    }
+    VkMemoryRequirements reqs{};
+    vkGetImageMemoryRequirements(device, img, &reqs);
+    MemoryAllocation mem{};
+    if (!pool.allocate(reqs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem))
+    {
+        vkDestroyImage(device, img, nullptr);
+        return false;
+    }
+    vkBindImageMemory(device, img, mem.memory, mem.offset);
+
+    auto vci = vk_init<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
+    vci.image = img;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = fmt;
+    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageView view = VK_NULL_HANDLE;
+    if (vkCreateImageView(device, &vci, nullptr, &view) != VK_SUCCESS)
+    {
+        vkDestroyImage(device, img, nullptr);
+        pool.free(mem);
+        return false;
+    }
+    out_img = img;
+    out_view = view;
+    out_mem = mem;
+    return true;
+}
+
 } // namespace fex::vk_detail

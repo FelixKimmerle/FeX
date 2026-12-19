@@ -115,19 +115,11 @@ int main(int argc, char** argv)
         {
             font_path = need_val("--font");
         }
-        else if (arg == "--fg")
+        else if (arg == "--fg" || arg == "--bg")
         {
-            const char* v = need_val("--fg");
-            if (!fex::ColorRGBA::parse_hex(v, ropt.fg))
-            {
-                std::fprintf(stderr, "fex: invalid hex color '%s'\n", v);
-                return 1;
-            }
-        }
-        else if (arg == "--bg")
-        {
-            const char* v = need_val("--bg");
-            if (!fex::ColorRGBA::parse_hex(v, ropt.bg))
+            const char* v = need_val(arg == "--fg" ? "--fg" : "--bg");
+            fex::ColorRGBA& dst = (arg == "--fg") ? ropt.fg : ropt.bg;
+            if (!fex::ColorRGBA::parse_hex(v, dst))
             {
                 std::fprintf(stderr, "fex: invalid hex color '%s'\n", v);
                 return 1;
