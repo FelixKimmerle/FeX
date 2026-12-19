@@ -1,0 +1,13 @@
+# nobcpp build script binaries and outputs
+nobcpp
+nobcpp.old
+nobcpp.exe
+nobcpp.exe.old
+nobcpp.obj
+build/
+compile_commands.json
+
+# editor and tooling caches
+.cache/
+.vscode/
+*.swp

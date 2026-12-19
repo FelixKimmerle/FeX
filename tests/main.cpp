@@ -1,0 +1,589 @@
+#include "arena.hpp"
+#include "ast.hpp"
+#include "font.hpp"
+#include "layout.hpp"
+#include "parse.hpp"
+#include "render.hpp"
+#include "term_preview.hpp"
+#ifdef FEX_WITH_VULKAN
+#include "vk_renderer.hpp"
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace
+{
+
+struct TestCase
+{
+    std::string name;
+    std::function<void()> fn;
+};
+
+int g_failures = 0;
+int g_current_failed = 0;
+
+#define CHECK(cond)                                                                                                    \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(cond))                                                                                                   \
+        {                                                                                                              \
+            std::fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                     \
+            ++g_current_failed;                                                                                        \
+        }                                                                                                              \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                                                                 \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        auto va_ = (a);                                                                                                \
+        auto vb_ = (b);                                                                                                \
+        if (!(va_ == vb_))                                                                                             \
+        {                                                                                                              \
+            std::fprintf(stderr, "  FAIL %s:%d: %s != %s\n", __FILE__, __LINE__, #a, #b);                              \
+            ++g_current_failed;                                                                                        \
+        }                                                                                                              \
+    } while (0)
+
+void check_ast_equiv(const char* fex_src, const char* latex_src)
+{
+    fex::Arena a1, a2;
+    auto rf = fex::parse_fex(fex_src, a1);
+    auto rl = fex::parse_latex(latex_src, a2);
+    if (!rf.ok)
+    {
+        std::fprintf(stderr, "  FAIL fex parse '%s' failed at %zu: %s\n", fex_src, rf.error_offset,
+                     rf.error_message.c_str());
+        ++g_current_failed;
+        return;
+    }
+    if (!rl.ok)
+    {
+        std::fprintf(stderr, "  FAIL latex parse '%s' failed at %zu: %s\n", latex_src, rl.error_offset,
+                     rl.error_message.c_str());
+        ++g_current_failed;
+        return;
+    }
+    if (!fex::ast_equal(rf.root, rl.root))
+    {
+        std::fprintf(stderr, "  FAIL AST mismatch:\n    fex:   %s\n      => %s\n    latex: %s\n      => %s\n", fex_src,
+                     fex::dump_ast(rf.root).c_str(), latex_src, fex::dump_ast(rl.root).c_str());
+        ++g_current_failed;
+    }
+}
+
+fex::MathFont load_test_font()
+{
+    fex::MathFont font;
+    const std::string p = fex::MathFont::find_default_font();
+    CHECK(!p.empty());
+    std::string err;
+    CHECK(font.load_file(p, &err));
+    return font;
+}
+
+size_t count_ink_pixels(const fex::ImageRGBA& img, fex::ColorRGBA bg)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < img.pixels.size(); i += 4)
+    {
+        const int dr = std::abs(int(img.pixels[i + 0]) - int(bg.r));
+        const int dg = std::abs(int(img.pixels[i + 1]) - int(bg.g));
+        const int db = std::abs(int(img.pixels[i + 2]) - int(bg.b));
+        const int da = std::abs(int(img.pixels[i + 3]) - int(bg.a));
+        if (dr + dg + db + da > 16)
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void test_arena()
+{
+    fex::Arena arena(1024);
+    int* p1 = arena.alloc<int>(42);
+    CHECK_EQ(*p1, 42);
+    CHECK((reinterpret_cast<uintptr_t>(p1) % alignof(int)) == 0);
+
+    double* arr = arena.alloc_array<double>(16);
+    CHECK(arr != nullptr);
+    CHECK((reinterpret_cast<uintptr_t>(arr) % alignof(double)) == 0);
+    for (int i = 0; i < 16; ++i)
+    {
+        CHECK_EQ(arr[i], 0.0);
+    }
+
+    auto sv = arena.copy_string("hello fex");
+    CHECK_EQ(sv, std::string_view("hello fex"));
+
+    const size_t cap_before = arena.bytes_allocated();
+    arena.reset();
+    char* big = arena.alloc_array<char>(512);
+    CHECK(big != nullptr);
+    CHECK_EQ(arena.bytes_allocated(), cap_before);
+}
+
+void test_font_math_table()
+{
+    fex::MathFont font = load_test_font();
+    CHECK(font.is_loaded());
+    CHECK(font.has_math_table());
+    CHECK_EQ(font.units_per_em(), 1000);
+
+    const auto& mc = font.math();
+    CHECK_EQ(mc.axis_height, 275);
+    CHECK_EQ(mc.fraction_rule_thickness, 64);
+    CHECK_EQ(mc.script_percent_scale_down, 80);
+    CHECK_EQ(mc.script_script_percent_scale_down, 65);
+
+    // cmap format 12 + BMP holes
+    CHECK(font.glyph_for_codepoint(0x1D44Eu) != 0); // math italic a
+    CHECK(font.glyph_for_codepoint(0x210Eu) != 0);  // Planck h
+    CHECK(font.glyph_for_codepoint(0x211Du) != 0);  // blackboard R
+    CHECK(font.glyph_for_codepoint(0x2211u) != 0);  // sum
+    CHECK(font.glyph_for_codepoint(0x222Bu) != 0);  // int
+    CHECK(font.glyph_for_codepoint(0x221Au) != 0);  // sqrt
+
+    // BMP holes in map_math_codepoint
+    CHECK_EQ(fex::map_math_codepoint('h', fex::MathVariant::Italic), 0x210Eu);
+    CHECK_EQ(fex::map_math_codepoint('R', fex::MathVariant::Blackboard), 0x211Du);
+    CHECK_EQ(fex::map_math_codepoint('N', fex::MathVariant::Blackboard), 0x2115u);
+    CHECK_EQ(fex::map_math_codepoint('C', fex::MathVariant::Blackboard), 0x2102u);
+    CHECK_EQ(fex::map_math_codepoint('F', fex::MathVariant::Calligraphic), 0x2131u);
+    CHECK_EQ(fex::map_math_codepoint('Z', fex::MathVariant::Blackboard), 0x2124u);
+
+    // Vertical constructions for extensible glyphs
+    const uint32_t v_cps[] = {'(', 0x2211u, 0x222Bu, 0x221Au};
+    for (uint32_t cp : v_cps)
+    {
+        const auto gid = font.glyph_for_codepoint(cp);
+        const auto* vc = font.vertical_construction(gid);
+        CHECK(vc != nullptr);
+        if (vc)
+        {
+            CHECK(!vc->variants.empty() || !vc->assembly.empty());
+        }
+    }
+
+    // Horizontal constructions for wide accents/braces
+    const auto brace_gid = font.glyph_for_codepoint(0x23DEu);
+    const auto* hc = font.horizontal_construction(brace_gid);
+    CHECK(hc != nullptr);
+    if (hc)
+    {
+        CHECK(!hc->variants.empty() || !hc->assembly.empty());
+    }
+}
+
+void test_dual_parser_equiv()
+{
+    check_ast_equiv("x = (-b +- sqrt(b^2 - 4ac))/(2a)", "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}");
+    check_ast_equiv("int_(-inf)^inf e^(-x^2) dx = sqrt(pi)", "\\int_{-\\infty}^{\\infty} e^{-x^2} dx = \\sqrt{\\pi}");
+    check_ast_equiv("sum_(k=1)^inf 1/k^2 = pi^2/6", "\\sum_{k=1}^{\\infty} \\frac{1}{k^2} = \\frac{\\pi^2}{6}");
+    check_ast_equiv("lim_(x->0) sin(x)/x = 1", "\\lim_{x \\to 0} \\frac{\\sin(x)}{x} = 1");
+    check_ast_equiv("root(3, x+1)", "\\sqrt[3]{x+1}");
+    check_ast_equiv("binom(n, k)", "\\binom{n}{k}");
+    check_ast_equiv("pmat(a, b; c, d)", "\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}");
+    check_ast_equiv("cases(x, x >= 0; -x, x < 0)", "\\begin{cases} x & x \\ge 0 \\\\ -x & x < 0 \\end{cases}");
+    check_ast_equiv("hat(x) + vec(v) in bb(R)^3", "\\hat{x} + \\vec{v} \\in \\mathbb{R}^3");
+    check_ast_equiv("x_i^2", "x^2_i");
+    check_ast_equiv("x_i^2", "x_{i}^{2}");
+    check_ast_equiv("overbrace(a + b)^n", "\\overbrace{a + b}^{n}");
+    check_ast_equiv("underbrace(a + b)_n", "\\underbrace{a + b}_{n}");
+    check_ast_equiv("overline(x + y) + underline(z)", "\\overline{x + y} + \\underline{z}");
+    check_ast_equiv("norm(v) + abs(x)", "\\left\\| v \\right\\| + \\left| x \\right|");
+    check_ast_equiv("||v||", "\\left\\| v \\right\\|");
+    check_ast_equiv("floor(x) + ceil(y)", "\\left\\lfloor x \\right\\rfloor + \\left\\lceil y \\right\\rceil");
+    check_ast_equiv("aligned(a, = b + c; d, = e)", "\\begin{aligned} a &= b + c \\\\ d &= e \\end{aligned}");
+    check_ast_equiv("n!/k!", "\\frac{n!}{k!}");
+    check_ast_equiv("f''(x) = -f(x)", "f''(x) = -f(x)");
+    check_ast_equiv("bmat(1, 0; 0, 1)", "\\begin{bmatrix} 1 & 0 \\\\ 0 & 1 \\end{bmatrix}");
+    check_ast_equiv("overset(\"def\", =)", "\\overset{\\text{def}}{=}");
+    check_ast_equiv("(del f)/(del x) + grad f", "\\frac{\\partial f}{\\partial x} + \\nabla f");
+}
+
+void test_parser_errors()
+{
+    fex::Arena arena;
+    CHECK(!fex::parse_fex("", arena).ok);
+    CHECK(!fex::parse_fex("   ", arena).ok);
+    CHECK(!fex::parse_fex("(a+b", arena).ok);
+    CHECK(!fex::parse_fex("a/", arena).ok);
+    CHECK(!fex::parse_fex("/b", arena).ok);
+    CHECK(!fex::parse_fex("x^", arena).ok);
+    CHECK(!fex::parse_fex("a+b)", arena).ok);
+
+    CHECK(!fex::parse_latex("", arena).ok);
+    CHECK(!fex::parse_latex("\\frac{a}", arena).ok);
+    CHECK(!fex::parse_latex("{a+b", arena).ok);
+    CHECK(!fex::parse_latex("\\left( a", arena).ok);
+    CHECK(!fex::parse_latex("\\begin{pmatrix} a \\end{bmatrix}", arena).ok);
+}
+
+void test_layout_invariants()
+{
+    fex::MathFont font = load_test_font();
+    fex::Arena arena;
+
+    auto check_finite = [](const fex::DrawList& dl)
+    {
+        CHECK(std::isfinite(dl.width) && dl.width > 0.0f);
+        CHECK(std::isfinite(dl.ascent) && dl.ascent > 0.0f);
+        CHECK(std::isfinite(dl.descent) && dl.descent >= 0.0f);
+        for (const auto& g : dl.glyphs)
+        {
+            CHECK(std::isfinite(g.x) && std::isfinite(g.y) && std::isfinite(g.scale) && g.scale > 0.0f);
+        }
+        for (const auto& r : dl.rules)
+        {
+            CHECK(std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.w) && std::isfinite(r.h));
+            CHECK(r.w > 0.0f && r.h > 0.0f);
+        }
+    };
+
+    // Fraction: numerator y > bar y > denominator y
+    {
+        arena.reset();
+        auto r = fex::parse_fex("a/b", arena);
+        CHECK(r.ok);
+        auto dl = fex::layout_equation(r.root, font);
+        check_finite(dl);
+        CHECK_EQ(dl.rules.size(), size_t(1));
+        CHECK_EQ(dl.glyphs.size(), size_t(2));
+        if (dl.rules.size() == 1 && dl.glyphs.size() == 2)
+        {
+            const float bar_y = dl.rules[0].y + 0.5f * dl.rules[0].h;
+            CHECK(dl.glyphs[0].y > bar_y);
+            CHECK(dl.glyphs[1].y < bar_y);
+        }
+    }
+
+    // Big operator limits: Display puts above/below, Text puts to the right
+    {
+        arena.reset();
+        auto r = fex::parse_fex("sum_(i=1)^n a_i", arena);
+        CHECK(r.ok);
+        auto dl_disp = fex::layout_equation(r.root, font, {fex::MathStyle::Display});
+        auto dl_text = fex::layout_equation(r.root, font, {fex::MathStyle::Text});
+        check_finite(dl_disp);
+        check_finite(dl_text);
+        CHECK(dl_disp.ascent > dl_text.ascent);
+        CHECK(dl_disp.descent > dl_text.descent);
+        CHECK(dl_text.width > dl_disp.width);
+    }
+
+    // Delimiter scaling: (a/b) taller than (a)
+    {
+        arena.reset();
+        auto r1 = fex::parse_fex("(a)", arena);
+        auto r2 = fex::parse_fex("(a/b)", arena);
+        auto dl1 = fex::layout_equation(r1.root, font);
+        auto dl2 = fex::layout_equation(r2.root, font);
+        check_finite(dl1);
+        check_finite(dl2);
+        CHECK((dl2.ascent + dl2.descent) > (dl1.ascent + dl1.descent));
+    }
+
+    // Radical overbar above radicand and taller for frac inside sqrt
+    {
+        arena.reset();
+        auto r1 = fex::parse_fex("sqrt(x)", arena);
+        auto r2 = fex::parse_fex("sqrt(a/b)", arena);
+        auto dl1 = fex::layout_equation(r1.root, font);
+        auto dl2 = fex::layout_equation(r2.root, font);
+        check_finite(dl1);
+        check_finite(dl2);
+        CHECK(!dl1.rules.empty());
+        CHECK(!dl2.rules.empty());
+        CHECK((dl2.ascent + dl2.descent) > (dl1.ascent + dl1.descent));
+    }
+
+    // Matrix: 2x2 pmat has distinct columns and rows
+    {
+        arena.reset();
+        auto r = fex::parse_fex("pmat(a, b; c, d)", arena);
+        CHECK(r.ok);
+        auto dl = fex::layout_equation(r.root, font);
+        check_finite(dl);
+        CHECK(dl.glyphs.size() >= 6);
+        float min_y = dl.glyphs[0].y, max_y = dl.glyphs[0].y;
+        for (const auto& g : dl.glyphs)
+        {
+            min_y = std::min(min_y, g.y);
+            max_y = std::max(max_y, g.y);
+        }
+        CHECK(max_y - min_y > 0.5f);
+    }
+}
+
+void test_svg_and_cpu()
+{
+    fex::MathFont font = load_test_font();
+    fex::Arena arena;
+    auto r = fex::parse_fex("x = (-b +- sqrt(b^2 - 4ac))/(2a)", arena);
+    CHECK(r.ok);
+    auto dl = fex::layout_equation(r.root, font);
+
+    fex::RenderOptions o32;
+    o32.font_size_px = 32.0f;
+    fex::RenderOptions o64;
+    o64.font_size_px = 64.0f;
+
+    const std::string svg = fex::export_svg(dl, font, o64);
+    CHECK(svg.find("<svg") != std::string::npos);
+    CHECK(svg.find("</svg>") != std::string::npos);
+    CHECK(svg.find("<path") != std::string::npos);
+    CHECK(svg.find("<rect") != std::string::npos);
+
+    auto img32 = fex::rasterize_cpu(dl, font, o32);
+    auto img64 = fex::rasterize_cpu(dl, font, o64);
+    const auto m32 = fex::compute_target_metrics(dl, o32);
+    const auto m64 = fex::compute_target_metrics(dl, o64);
+    CHECK_EQ(img32.width, m32.width);
+    CHECK_EQ(img32.height, m32.height);
+    CHECK_EQ(img64.width, m64.width);
+    CHECK_EQ(img64.height, m64.height);
+
+    const size_t ink32 = count_ink_pixels(img32, o32.bg);
+    const size_t ink64 = count_ink_pixels(img64, o64.bg);
+    CHECK(ink32 > 50);
+    CHECK(ink64 > ink32 * 2);
+
+    // Multi-contour SVG check (`a`, `=`, `8` have multiple contours -> multiple 'Z' closures)
+    {
+        arena.reset();
+        auto r2 = fex::parse_fex("a = 8", arena);
+        CHECK(r2.ok);
+        auto dl2 = fex::layout_equation(r2.root, font);
+        const std::string svg2 = fex::export_svg(dl2, font, o64);
+        size_t z_count = 0;
+        for (char c : svg2)
+        {
+            if (c == 'Z')
+            {
+                ++z_count;
+            }
+        }
+        CHECK(z_count >= 4);
+    }
+}
+
+void test_cli_helpers()
+{
+    fex::MathFont font = load_test_font();
+    fex::Arena arena;
+    auto r = fex::parse_fex("x = (-b +- sqrt(b^2 - 4ac))/(2a)", arena);
+    CHECK(r.ok);
+    auto dl = fex::layout_equation(r.root, font);
+
+    fex::RenderOptions opt;
+    opt.font_size_px = 48.0f;
+    opt.padding_px = 4.0f;
+    auto img = fex::rasterize_cpu(dl, font, opt);
+
+    const int max_cols = 40;
+    const std::string braille = fex::cli::render_braille_preview(img, opt.bg, max_cols);
+    CHECK(!braille.empty());
+
+    bool saw_braille_utf8 = false;
+    int col_in_line = 0;
+    for (size_t i = 0; i < braille.size(); ++i)
+    {
+        const unsigned char b = static_cast<unsigned char>(braille[i]);
+        if (b == '\n')
+        {
+            CHECK(col_in_line <= max_cols);
+            col_in_line = 0;
+            continue;
+        }
+        if ((b & 0xC0u) != 0x80u)
+        {
+            ++col_in_line;
+        }
+        if (b == 0xE2u && i + 2 < braille.size())
+        {
+            const unsigned char b1 = static_cast<unsigned char>(braille[i + 1]);
+            if (b1 >= 0xA0u && b1 <= 0xA3u)
+            {
+                saw_braille_utf8 = true;
+            }
+        }
+    }
+    CHECK(saw_braille_utf8);
+
+    // Blank image returns empty string
+    fex::ImageRGBA blank;
+    blank.width = 16;
+    blank.height = 16;
+    blank.pixels.assign(16u * 16u * 4u, 255u);
+    CHECK(fex::cli::render_braille_preview(blank, {255, 255, 255, 255}, 40).empty());
+
+    // Highlight lengths match input byte lengths
+    const std::pair<const char*, bool> hl_cases[] = {
+        {"x = sqrt(a) + \"hi\" + 42", false},
+        {"\\frac{a}{b} + \\pi", true},
+        {":w out.png", false},
+    };
+    for (const auto& [line, is_latex] : hl_cases)
+    {
+        const std::string s(line);
+        auto colors = fex::cli::highlight_equation(s, is_latex);
+        CHECK_EQ(colors.size(), s.size());
+    }
+
+    // Completions
+    auto sq = fex::cli::complete_equation("sq", false);
+    CHECK(std::find(sq.begin(), sq.end(), "sqrt") != sq.end());
+
+    auto al = fex::cli::complete_equation("al", false);
+    CHECK(std::find(al.begin(), al.end(), "alpha") != al.end());
+    CHECK(std::find(al.begin(), al.end(), "aligned") != al.end());
+
+    auto lf = fex::cli::complete_equation("\\f", true);
+    CHECK(std::find(lf.begin(), lf.end(), "\\frac") != lf.end());
+    CHECK(std::find(lf.begin(), lf.end(), "\\forall") != lf.end());
+}
+
+#ifdef FEX_WITH_VULKAN
+void test_vulkan_renderer()
+{
+    fex::MathFont font = load_test_font();
+    fex::VulkanRenderer vk;
+    fex::VulkanConfig cfg;
+    cfg.enable_validation = true;
+    std::string err;
+    if (!vk.init(font, cfg, &err))
+    {
+        std::fprintf(stderr, "  FAIL VulkanRenderer::init failed: %s\n", err.c_str());
+        ++g_current_failed;
+        return;
+    }
+
+    const char* const exprs[] = {
+        "x = (-b +- sqrt(b^2 - 4ac))/(2a)",
+        "sum_(k=1)^inf 1/k^2 = pi^2/6",
+        "int_(-inf)^inf e^(-x^2) dx = sqrt(pi)",
+        "pmat(a, b; c, d)",
+    };
+
+    fex::Arena arena;
+    fex::RenderOptions opt;
+    opt.font_size_px = 64.0f;
+
+    for (const char* expr : exprs)
+    {
+        arena.reset();
+        auto r = fex::parse_fex(expr, arena);
+        CHECK(r.ok);
+        auto dl = fex::layout_equation(r.root, font);
+
+        auto cpu_img = fex::rasterize_cpu(dl, font, opt);
+        auto tex = vk.render_to_texture(dl, opt);
+        CHECK(tex.image != VK_NULL_HANDLE);
+        CHECK_EQ(tex.width, cpu_img.width);
+        CHECK_EQ(tex.height, cpu_img.height);
+
+        auto vk_img = vk.readback_rgba(tex);
+        CHECK_EQ(vk_img.width, cpu_img.width);
+        CHECK_EQ(vk_img.height, cpu_img.height);
+        CHECK(count_ink_pixels(vk_img, opt.bg) > 50);
+
+        double sum_abs = 0.0;
+        const size_t n = std::min(vk_img.pixels.size(), cpu_img.pixels.size());
+        for (size_t i = 0; i < n; ++i)
+        {
+            sum_abs += std::abs(int(vk_img.pixels[i]) - int(cpu_img.pixels[i]));
+        }
+        const double mean_abs = n > 0 ? (sum_abs / static_cast<double>(n)) : 255.0;
+        if (mean_abs >= 8.0)
+        {
+            std::fprintf(stderr, "  FAIL mean abs diff %.3f >= 8.0 for '%s'\n", mean_abs, expr);
+            ++g_current_failed;
+        }
+
+        vk.destroy_texture(tex);
+        CHECK(tex.image == VK_NULL_HANDLE);
+    }
+
+    // Multi-size batch + pool reuse check
+    {
+        arena.reset();
+        auto r = fex::parse_fex("x = (-b +- sqrt(b^2 - 4ac))/(2a)", arena);
+        auto dl = fex::layout_equation(r.root, font);
+        const float sizes[] = {32.0f, 64.0f, 128.0f};
+        auto texs = vk.render_size_levels(dl, sizes, opt);
+        CHECK_EQ(texs.size(), size_t(3));
+        if (texs.size() == 3)
+        {
+            CHECK(texs[0].width < texs[1].width && texs[1].width < texs[2].width);
+            for (auto& t : texs)
+            {
+                auto img = vk.readback_rgba(t);
+                CHECK(count_ink_pixels(img, opt.bg) > 20);
+                vk.destroy_texture(t);
+            }
+        }
+        // Re-allocate to exercise coalesced DeviceMemoryPool reuse
+        auto again = vk.render_size_levels(dl, sizes, opt);
+        CHECK_EQ(again.size(), size_t(3));
+        for (auto& t : again)
+        {
+            vk.destroy_texture(t);
+        }
+    }
+
+    CHECK_EQ(vk.validation_error_count(), 0u);
+    vk.shutdown();
+    CHECK_EQ(vk.validation_error_count(), 0u);
+}
+#endif
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const std::string filter = argc > 1 ? argv[1] : "";
+    const std::vector<TestCase> tests = {
+        {"arena", test_arena},
+        {"font_math_table", test_font_math_table},
+        {"dual_parser_equiv", test_dual_parser_equiv},
+        {"parser_errors", test_parser_errors},
+        {"layout_invariants", test_layout_invariants},
+        {"svg_and_cpu", test_svg_and_cpu},
+        {"cli_helpers", test_cli_helpers},
+#ifdef FEX_WITH_VULKAN
+        {"vulkan_renderer", test_vulkan_renderer},
+#endif
+    };
+
+    int ran = 0;
+    for (const auto& t : tests)
+    {
+        if (!filter.empty() && t.name.find(filter) == std::string::npos)
+        {
+            continue;
+        }
+        ++ran;
+        g_current_failed = 0;
+        t.fn();
+        if (g_current_failed == 0)
+        {
+            std::printf("[PASS] %s\n", t.name.c_str());
+        }
+        else
+        {
+            std::printf("[FAIL] %s (%d checks failed)\n", t.name.c_str(), g_current_failed);
+            ++g_failures;
+        }
+    }
+
+    std::printf("\n%d/%d test suites passed.\n", ran - g_failures, ran);
+    return g_failures;
+}
