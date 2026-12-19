@@ -9,6 +9,19 @@ FeX parses either a keyboard-oriented syntax (designed for 10-finger touch typin
 - **Self-contained vector SVG export** (TrueType glyph `<path>` outlines and `<rect>` rules).
 - **Interactive Helix-style CLI** with live parse/size feedback, syntax highlighting, Tab completion, and terminal Braille previews.
 
+## Examples
+
+| FeX Input | Rendered Output |
+| --- | --- |
+| `x = (-b +- sqrt(b^2 - 4ac))/(2a)` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/quadratic_dark.png"><img alt="Quadratic formula" src="docs/examples/quadratic.png" height="72"></picture> |
+| `sum_(k=1)^inf 1/k^2 = pi^2/6` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/basel_dark.png"><img alt="Basel sum" src="docs/examples/basel.png" height="84"></picture> |
+| `int_(-inf)^inf e^(-x^2) dx = sqrt(pi)` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/gaussian_dark.png"><img alt="Gaussian integral" src="docs/examples/gaussian.png" height="68"></picture> |
+| `lim_(x->0) sin(x)/x = 1` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/limit_dark.png"><img alt="Sinc limit" src="docs/examples/limit.png" height="72"></picture> |
+| `pmat(a, b; c, d) = cases(x, x >= 0; -x, x < 0)` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/matrix_cases_dark.png"><img alt="Matrix and cases" src="docs/examples/matrix_cases.png" height="76"></picture> |
+| `hat(x) + vec(v) in bb(R)^3 + root(3, (a+b)/c)` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/misc_dark.png"><img alt="Accents, blackboard bold, and cube root" src="docs/examples/misc.png" height="76"></picture> |
+
+Rendered with FeX's Vulkan 1.3 backend at `--size 64` (light and `--dark` themes automatically follow your color scheme). Vector output example: [docs/examples/quadratic.svg](docs/examples/quadratic.svg).
+
 ## Architecture
 
 ```text
@@ -81,6 +94,19 @@ Run `./build/release/fex` on a TTY (or pass `-i` / `--interactive`) to open the 
 - **Syntax highlighting & Tab completion** driven directly from the parser's symbol, operator, and function tables.
 - **History** saved to `~/.local/share/fex/history` (or `$XDG_DATA_HOME/fex/history`).
 - **Lazy Vulkan init:** startup stays instant; Vulkan only initializes when `:w`, `:sizes`, or `:bench` requests it.
+
+```text
+❯ x = (-b +- sqrt(b^2 - 4ac))/(2a)
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢰⡟⠋⠉⠉⠉⢩⣭⣭⡍⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣻⣇⣀⡀⠀⠀⠀⢠⡄⠀⠀⠀⠀⠀⠀⣼⠃⠘⣿⣃⣀⠈⢁⣼⠇⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣾⣿⠀⠀⢀⣀⣀⠀⢀⣀⣀⡀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣤⣤⣤⣤⣤⠀⣿⠋⢹⡷⠀⠰⠶⢾⡷⠶⠆⠀⠘⢻⣧⡿⠀⢸⡿⠉⣿⠶⠿⠷⠇⠀⠀⣤⣤⣤⣤⡄⠀⢠⣿⣹⣿⡀⣼⡟⢹⡟⢰⣿⠉⠛⠁
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠰⠿⠶⠿⠁⠀⠠⣶⣾⣷⣶⡆⠀⠀⠈⣿⠃⠀⠾⠷⠾⠟⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠹⠿⠿⠇⠻⠷⠿⠷⠘⠿⠶⠟
+⠻⣿⣾⠋⠀⠀⠶⠶⠶⠶⠶⠀⠀⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤⣤
+⣼⠻⣿⡄⠀⠀⠛⠛⠛⠛⠛⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⡶⢶⣦
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠁⣴⡿⠀⣴⡾⢻⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣾⣯⣶⠀⣿⣤⣿⡇
+14 glyphs · 2 rules · 685x190 px @ 64px
+```
 
 #### Keybindings
 
