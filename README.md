@@ -11,16 +11,49 @@ FeX parses either a keyboard-oriented syntax (designed for 10-finger touch typin
 
 ## Examples
 
-| FeX Input | Rendered Output |
-| --- | --- |
-| `x = (-b +- sqrt(b^2 - 4ac))/(2a)` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/quadratic_dark.png"><img alt="Quadratic formula" src="docs/examples/quadratic.png" height="72"></picture> |
-| `sum_(k=1)^inf 1/k^2 = pi^2/6` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/basel_dark.png"><img alt="Basel sum" src="docs/examples/basel.png" height="84"></picture> |
-| `int_(-inf)^inf e^(-x^2) dx = sqrt(pi)` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/gaussian_dark.png"><img alt="Gaussian integral" src="docs/examples/gaussian.png" height="68"></picture> |
-| `lim_(x->0) sin(x)/x = 1` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/limit_dark.png"><img alt="Sinc limit" src="docs/examples/limit.png" height="72"></picture> |
-| `pmat(a, b; c, d) = cases(x, x >= 0; -x, x < 0)` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/matrix_cases_dark.png"><img alt="Matrix and cases" src="docs/examples/matrix_cases.png" height="76"></picture> |
-| `hat(x) + vec(v) in bb(R)^3 + root(3, (a+b)/c)` | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/examples/misc_dark.png"><img alt="Accents, blackboard bold, and cube root" src="docs/examples/misc.png" height="76"></picture> |
+Rendered with FeX's Vulkan 1.3 backend at `--size 64` with `--transparent` backgrounds (automatically switching between light and `--dark` themes). Vector output example: [docs/examples/quadratic.svg](docs/examples/quadratic.svg).
 
-Rendered with FeX's Vulkan 1.3 backend at `--size 64` (light and `--dark` themes automatically follow your color scheme). Vector output example: [docs/examples/quadratic.svg](docs/examples/quadratic.svg).
+**Quadratic formula** — `x = (-b +- sqrt(b^2 - 4ac))/(2a)`
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/quadratic_dark.png">
+  <img alt="Quadratic formula" src="docs/examples/quadratic.png" width="338">
+</picture>
+
+**Basel sum** — `sum_(k=1)^inf 1/k^2 = pi^2/6`
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/basel_dark.png">
+  <img alt="Basel sum" src="docs/examples/basel.png" width="213">
+</picture>
+
+**Gaussian integral** — `int_(-inf)^inf e^(-x^2) dx = sqrt(pi)`
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/gaussian_dark.png">
+  <img alt="Gaussian integral" src="docs/examples/gaussian.png" width="289">
+</picture>
+
+**Sinc limit** — `lim_(x->0) sin(x)/x = 1`
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/limit_dark.png">
+  <img alt="Sinc limit" src="docs/examples/limit.png" width="250">
+</picture>
+
+**Matrix and cases** — `pmat(a, b; c, d) = cases(x, x >= 0; -x, x < 0)`
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/matrix_cases_dark.png">
+  <img alt="Matrix and cases" src="docs/examples/matrix_cases.png" width="350">
+</picture>
+
+**Accents, blackboard bold, and cube root** — `hat(x) + vec(v) in bb(R)^3 + root(3, (a+b)/c)`
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/misc_dark.png">
+  <img alt="Accents, blackboard bold, and cube root" src="docs/examples/misc.png" width="344">
+</picture>
 
 ## Architecture
 
@@ -45,7 +78,8 @@ Everything is split cleanly into two targets with headers co-located next to the
 
 - C++20 compiler (GCC or Clang)
 - `git` (for `nobcpp` to fetch `stb` on first build, pinned in `nobcpp.lock`)
-- TrueType math font containing an OpenType `MATH` table (auto-detected from `FEX_FONT`, `/usr/share/fonts/TTF/DejaVuMathTeXGyre.ttf`, or `/usr/share/fonts/noto/NotoSansMath-Regular.ttf`)
+- `curl` and `tar` or `unzip` (for `nobcpp` to fetch `DejaVuMathTeXGyre.ttf` on first build when `--embed-font` is enabled, which is the default)
+- No system math font installation is required by default: `DejaVuMathTeXGyre.ttf` is fetched and embedded into `fex_core` so FeX works out-of-the-box on Linux, macOS, and Windows. Pass `--no-embed-font` to omit the ~578 KB embedded font and rely on `--font`, `FEX_FONT`, or installed system `.ttf` math fonts.
 - Optional for Vulkan 1.3 backend: Vulkan headers/loader (`pkg-config vulkan`) and `glslc` (shaderc)
 
 ## Building
@@ -55,8 +89,22 @@ c++ -std=c++20 -o nobcpp nobcpp.cpp   # once; nobcpp rebuilds itself afterwards
 ./nobcpp release                      # build/release/fex
 ./nobcpp run tests                    # debug build + unit & Vulkan validation tests
 ./nobcpp --no-vulkan run tests        # core + CLI tests without Vulkan
+./nobcpp --no-embed-font run tests    # build without embedding the default font
 ./nobcpp warnings                     # replay compiler warnings (should be 0)
 ```
+
+### Font Precedence
+
+When loading the math font, FeX resolves in this order:
+
+1. `--font <path.ttf>` (or REPL `:font <path.ttf>`)
+2. `FEX_FONT` environment variable
+3. Embedded `DejaVuMathTeXGyre.ttf` (enabled by default; disable with `--no-embed-font`)
+4. System `.ttf` math font search (`DejaVuMathTeXGyre.ttf` or `NotoSansMath-Regular.ttf` in common Linux, macOS, and Windows font directories)
+
+### Fonts & Licenses
+
+By default, `nobcpp` downloads [DejaVu Fonts v2.37](https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37) (`dejavu-fonts-ttf-2.37.zip`) and embeds `ttf/DejaVuMathTeXGyre.ttf` (TrueType `MATH` table with quadratic `glyf` outlines, compatible with `stb_truetype`). DejaVu Math TeX Gyre is distributed under the Bitstream Vera Fonts license / DejaVu public-domain changes and the GUST Font License; the full `LICENSE` file is included in the fetched `dejavu-fonts-ttf-2.37` archive under `build/_deps/src/`.
 
 ## CLI Usage
 
@@ -196,7 +244,7 @@ Or fetch it as a dependency with `b.nobcpp(b.fetch("FeX", {.git = "..."}), {.tar
 #include "vk_renderer.hpp"
 
 fex::MathFont font;
-font.load_file(fex::MathFont::find_default_font());
+font.load_default();
 
 fex::Arena arena;
 auto parsed = fex::parse_fex("x = (-b +- sqrt(b^2 - 4ac))/(2a)", arena);
@@ -235,5 +283,5 @@ Measured with `./build/release/fex --bench` (AMD Radeon RX 9070 XT, RADV, 64px, 
 ```sh
 ./nobcpp run tests
 ./nobcpp --no-vulkan run tests
-clang-format -i nobcpp.cpp fex_build.hpp src/core/*.hpp src/core/*.cpp src/vulkan/*.hpp src/vulkan/*.cpp src/cli/*.hpp src/cli/*.cpp tests/*.cpp
+clang-format -i nobcpp.cpp fex_build.hpp tools/*.cpp src/core/*.hpp src/core/*.cpp src/vulkan/*.hpp src/vulkan/*.cpp src/cli/*.hpp src/cli/*.cpp tests/*.cpp
 ```
