@@ -6,48 +6,54 @@ Parses a keyboard-friendly syntax (US 75% touch typing, minimal `\`/`{}`) or a L
 
 ## Examples
 
-Rendered at `--size 64 --transparent` on the Vulkan backend (auto light/dark). Vector example: [docs/examples/quadratic.svg](docs/examples/quadratic.svg).
+Rendered at `--size 64` on the Vulkan backend (auto light/dark). Vector example: [docs/examples/quadratic.svg](docs/examples/quadratic.svg).
 
 **Quadratic formula:** `x = (-b +- sqrt(b^2 - 4ac))/(2a)`
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/quadratic_dark.png">
-  <img alt="Quadratic formula" src="docs/examples/quadratic.png" width="338">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/quadratic_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/quadratic.png">
+  <img alt="Quadratic formula" src="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/quadratic.png" width="338">
 </picture>
 
 **Basel sum:** `sum_(k=1)^inf 1/k^2 = pi^2/6`
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/basel_dark.png">
-  <img alt="Basel sum" src="docs/examples/basel.png" width="213">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/basel_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/basel.png">
+  <img alt="Basel sum" src="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/basel.png" width="213">
 </picture>
 
 **Gaussian integral:** `int_(-inf)^inf e^(-x^2) dx = sqrt(pi)`
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/gaussian_dark.png">
-  <img alt="Gaussian integral" src="docs/examples/gaussian.png" width="289">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/gaussian_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/gaussian.png">
+  <img alt="Gaussian integral" src="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/gaussian.png" width="289">
 </picture>
 
 **Sinc limit:** `lim_(x->0) sin(x)/x = 1`
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/limit_dark.png">
-  <img alt="Sinc limit" src="docs/examples/limit.png" width="250">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/limit_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/limit.png">
+  <img alt="Sinc limit" src="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/limit.png" width="250">
 </picture>
 
 **Matrix and cases:** `pmat(a, b; c, d) = cases(x, x >= 0; -x, x < 0)`
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/matrix_cases_dark.png">
-  <img alt="Matrix and cases" src="docs/examples/matrix_cases.png" width="350">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/matrix_cases_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/matrix_cases.png">
+  <img alt="Matrix and cases" src="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/matrix_cases.png" width="350">
 </picture>
 
 **Accents, blackboard bold, and cube root:** `hat(x) + vec(v) in bb(R)^3 + root(3, (a+b)/c)`
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/examples/misc_dark.png">
-  <img alt="Accents, blackboard bold, and cube root" src="docs/examples/misc.png" width="344">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/misc_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/misc.png">
+  <img alt="Accents, blackboard bold, and cube root" src="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/misc.png" width="344">
 </picture>
 
 ## Targets
