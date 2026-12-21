@@ -10,6 +10,27 @@
 namespace fex
 {
 
+// Deeper input is a parse error, so recursion over the AST stays within any thread's stack.
+inline constexpr int kMaxNesting = 100;
+
+// Counts one level of parser recursion for the lifetime of the object.
+struct NestingGuard
+{
+    explicit NestingGuard(int& depth) : depth_(depth)
+    {
+        ++depth_;
+    }
+    ~NestingGuard()
+    {
+        --depth_;
+    }
+    NestingGuard(const NestingGuard&) = delete;
+    NestingGuard& operator=(const NestingGuard&) = delete;
+
+  private:
+    int& depth_;
+};
+
 // Keyboard-oriented FeX syntax (minimal Shift / backslash on US 75% layouts).
 ParseResult parse_fex(std::string_view input, Arena& arena);
 

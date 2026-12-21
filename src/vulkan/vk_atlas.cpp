@@ -11,16 +11,18 @@ namespace fex::vk_detail
 
 uint32_t GlyphAtlas::quantize_px(float px_size)
 {
-    const float clamped = std::clamp(px_size, 1.0f, 512.0f);
-    return static_cast<uint32_t>(std::max(1L, std::lround(clamped * 4.0f)));
+    // The clamp only guards the integer conversion: glyphs that large do not fit the atlas anyway.
+    const float clamped = std::clamp(px_size, 1.0f, 8192.0f);
+    return static_cast<uint32_t>(std::lround(clamped * 4.0f));
 }
 
-bool GlyphAtlas::init(VkDevice device, DeviceMemoryPool& pool, const MathFont* font, uint32_t atlas_size)
+bool GlyphAtlas::init(DeviceMemoryPool& pool, const MathFont* font, uint32_t atlas_size, uint32_t frame_slots)
 {
+    const VulkanFunctions& vk = pool.functions();
     font_ = font;
     atlas_size_ = std::max<uint32_t>(256u, atlas_size);
 
-    if (!create_image_2d(device, pool, atlas_size_, atlas_size_, VK_FORMAT_R8_UNORM,
+    if (!create_image_2d(pool, atlas_size_, atlas_size_, VK_FORMAT_R8_UNORM,
                          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, image_, view_, image_mem_))
     {
         return false;
@@ -33,82 +35,46 @@ bool GlyphAtlas::init(VkDevice device, DeviceMemoryPool& pool, const MathFont* f
     sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(device, &sci, nullptr, &sampler_) != VK_SUCCESS)
+    if (vk.CreateSampler(pool.device(), &sci, nullptr, &sampler_) != VK_SUCCESS)
     {
         return false;
     }
 
-    if (!ensure_staging_capacity(device, pool, 4ull * 1024ull * 1024ull))
+    // One region holds a completely refilled atlas.
+    staging_slot_size_ = VkDeviceSize(atlas_size_) * atlas_size_;
+    void* mapped = nullptr;
+    if (!create_buffer(pool, staging_slot_size_ * frame_slots, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging_buf_,
+                       staging_mem_, &mapped, /*force_dedicated=*/true))
     {
         return false;
     }
-
+    staging_ptr_ = static_cast<uint8_t*>(mapped);
     layout_ready_ = false;
+    select_slot(0);
+    clear();
+    return true;
+}
+
+void GlyphAtlas::shutdown(DeviceMemoryPool& pool)
+{
+    const VulkanFunctions& vk = pool.functions();
+    const VkDevice device = pool.device();
+    vk.DestroySampler(device, sampler_, nullptr);
+    vk.DestroyImageView(device, view_, nullptr);
+    vk.DestroyImage(device, image_, nullptr);
+    vk.DestroyBuffer(device, staging_buf_, nullptr);
+    pool.free(image_mem_);
+    pool.free(staging_mem_); // also unmaps it
+    *this = GlyphAtlas{};
+}
+
+void GlyphAtlas::clear()
+{
     shelf_x_ = 1;
     shelf_y_ = 1;
     shelf_h_ = 0;
     entries_.clear();
-    return true;
-}
-
-void GlyphAtlas::shutdown(VkDevice device, DeviceMemoryPool& pool)
-{
-    if (device != VK_NULL_HANDLE)
-    {
-        vkDestroySampler(device, sampler_, nullptr);
-        vkDestroyImageView(device, view_, nullptr);
-        vkDestroyImage(device, image_, nullptr);
-        if (staging_ptr_)
-        {
-            vkUnmapMemory(device, staging_mem_.memory);
-            staging_ptr_ = nullptr;
-        }
-        vkDestroyBuffer(device, staging_buf_, nullptr);
-    }
-    pool.free(image_mem_);
-    pool.free(staging_mem_);
-    image_mem_ = {};
-    staging_mem_ = {};
-    sampler_ = VK_NULL_HANDLE;
-    view_ = VK_NULL_HANDLE;
-    image_ = VK_NULL_HANDLE;
-    staging_buf_ = VK_NULL_HANDLE;
-    staging_size_ = 0;
-    staging_cursor_ = 0;
-    entries_.clear();
-    layout_ready_ = false;
-}
-
-bool GlyphAtlas::ensure_staging_capacity(VkDevice device, DeviceMemoryPool& pool, VkDeviceSize needed)
-{
-    if (staging_buf_ != VK_NULL_HANDLE && needed <= staging_size_)
-    {
-        return true;
-    }
-    const VkDeviceSize new_size = std::max(needed, staging_size_ * 2);
-    VkBuffer new_buf = VK_NULL_HANDLE;
-    MemoryAllocation new_mem{};
-    void* mapped = nullptr;
-    if (!create_buffer(device, pool, new_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, new_buf, new_mem,
-                       &mapped, /*force_dedicated=*/true))
-    {
-        return false;
-    }
-
-    if (staging_ptr_)
-    {
-        vkUnmapMemory(device, staging_mem_.memory);
-    }
-    vkDestroyBuffer(device, staging_buf_, nullptr);
-    pool.free(staging_mem_);
-
-    staging_buf_ = new_buf;
-    staging_mem_ = new_mem;
-    staging_ptr_ = static_cast<uint8_t*>(mapped);
-    staging_size_ = new_size;
-    staging_cursor_ = 0;
-    return true;
 }
 
 bool GlyphAtlas::pack_rect(int w, int h, int& out_x, int& out_y)
@@ -142,22 +108,20 @@ const AtlasEntry* GlyphAtlas::find(uint32_t glyph_id, float px_size) const
     return it == entries_.end() ? nullptr : &it->second;
 }
 
-void GlyphAtlas::prepare_glyphs(VkCommandBuffer cmd, const DrawList& dl, float font_size_px)
+bool GlyphAtlas::prepare_glyphs(const VulkanFunctions& vk, VkCommandBuffer cmd, const DrawList& dl, float font_size_px)
 {
-    if (!font_ || image_ == VK_NULL_HANDLE)
-    {
-        return;
-    }
     const auto* fi = static_cast<const stbtt_fontinfo*>(font_->stb_fontinfo());
     if (!fi)
     {
-        return;
+        return false;
     }
     const float inv_upm = 1.0f / static_cast<float>(font_->units_per_em());
     const float inv_atlas = 1.0f / static_cast<float>(atlas_size_);
 
+    const VkDeviceSize staging_base = staging_slot_size_ * slot_;
+
+    bool complete = true;
     std::vector<VkBufferImageCopy> regions;
-    std::vector<uint8_t> scratch;
 
     for (const auto& g : dl.glyphs)
     {
@@ -179,31 +143,25 @@ void GlyphAtlas::prepare_glyphs(VkCommandBuffer cmd, const DrawList& dl, float f
         }
 
         const VkDeviceSize bytes = static_cast<VkDeviceSize>(bw) * static_cast<VkDeviceSize>(bh);
-        const VkDeviceSize aligned_cur = (staging_cursor_ + 3ull) & ~3ull;
-        if (aligned_cur + bytes > staging_size_)
-        {
-            // Staging full for this submission; skip remaining uploads cleanly.
-            break;
-        }
-
+        const VkDeviceSize offset = (staging_cursor_ + 3ull) & ~3ull;
         int ax = 0, ay = 0;
-        if (!pack_rect(bw, bh, ax, ay))
+        if (offset + bytes > staging_slot_size_ || !pack_rect(bw, bh, ax, ay))
         {
-            // Atlas full; keep existing entries intact.
+            complete = false;
             break;
         }
 
-        scratch.assign(static_cast<size_t>(bytes), 0u);
-        stbtt_MakeGlyphBitmap(fi, scratch.data(), bw, bh, bw, s, s, static_cast<int>(g.glyph_id));
-        std::memcpy(staging_ptr_ + aligned_cur, scratch.data(), static_cast<size_t>(bytes));
+        uint8_t* pixels = staging_ptr_ + staging_base + offset;
+        std::memset(pixels, 0, static_cast<size_t>(bytes));
+        stbtt_MakeGlyphBitmap(fi, pixels, bw, bh, bw, s, s, static_cast<int>(g.glyph_id));
 
         VkBufferImageCopy region{};
-        region.bufferOffset = aligned_cur;
+        region.bufferOffset = staging_base + offset;
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.imageOffset = {ax, ay, 0};
         region.imageExtent = {static_cast<uint32_t>(bw), static_cast<uint32_t>(bh), 1};
         regions.push_back(region);
-        staging_cursor_ = aligned_cur + bytes;
+        staging_cursor_ = offset + bytes;
 
         AtlasEntry e{};
         e.u0 = static_cast<float>(ax) * inv_atlas;
@@ -218,24 +176,19 @@ void GlyphAtlas::prepare_glyphs(VkCommandBuffer cmd, const DrawList& dl, float f
         entries_[key] = e;
     }
 
-    if (regions.empty() && layout_ready_)
-    {
-        return;
-    }
-
     if (!regions.empty())
     {
-        cmd_transition_image(cmd, image_,
+        cmd_transition_image(vk, cmd, image_,
                              layout_ready_ ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                              layout_ready_ ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
                              layout_ready_ ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_NONE,
                              VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
-        vkCmdCopyBufferToImage(cmd, staging_buf_, image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                               static_cast<uint32_t>(regions.size()), regions.data());
+        vk.CmdCopyBufferToImage(cmd, staging_buf_, image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                static_cast<uint32_t>(regions.size()), regions.data());
 
-        cmd_transition_image(cmd, image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        cmd_transition_image(vk, cmd, image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                              VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -243,11 +196,12 @@ void GlyphAtlas::prepare_glyphs(VkCommandBuffer cmd, const DrawList& dl, float f
     }
     else if (!layout_ready_)
     {
-        cmd_transition_image(cmd, image_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        cmd_transition_image(vk, cmd, image_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                              VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         layout_ready_ = true;
     }
+    return complete;
 }
 
 } // namespace fex::vk_detail

@@ -1,3 +1,4 @@
 # nobcpp.lock: the exact commits of fetched dependencies, commit this file.
 # './nobcpp update' moves tags and branches to their current commit.
+Vulkan-Headers	https://github.com/KhronosGroup/Vulkan-Headers	vulkan-sdk-1.4.363.0	6802bb4733b63ed5efd3adb308a6c885ef180ea1
 stb	https://github.com/nothings/stb	master	21866938dc8288aec83f31bb02e655a0d3847cd7

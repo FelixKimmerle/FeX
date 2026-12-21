@@ -14,7 +14,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unistd.h>
 #include <vector>
 
 namespace
@@ -186,7 +185,7 @@ int main(int argc, char** argv)
         }
     }
 
-    if (expr.empty() && !interactive && !isatty(STDIN_FILENO))
+    if (expr.empty() && !interactive && !term::is_tty_in())
     {
         std::ostringstream ss;
         ss << std::cin.rdbuf();

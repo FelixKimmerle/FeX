@@ -1,4 +1,4 @@
-// Minimal terminal handling: raw mode, size, key decoding (POSIX only).
+// Minimal terminal handling: raw mode, size, key decoding (POSIX terminals and the Windows console).
 #pragma once
 
 #include <string>
@@ -10,6 +10,21 @@ bool is_tty_in();
 bool is_tty_out();
 int width();
 int height();
+
+// Lets the terminal show UTF-8 text and escape sequences printed with printf or write() until it is
+// destroyed. POSIX terminals do so anyway; the Windows console has to be told.
+class OutputMode
+{
+  public:
+    OutputMode();
+    ~OutputMode();
+    OutputMode(const OutputMode&) = delete;
+    OutputMode& operator=(const OutputMode&) = delete;
+
+  private:
+    [[maybe_unused]] unsigned long saved_mode_ = 0;
+    [[maybe_unused]] unsigned int saved_code_page_ = 0;
+};
 
 class RawMode
 {

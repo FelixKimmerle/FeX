@@ -35,6 +35,13 @@ std::string default_history_path()
             return (std::filesystem::path(xdg) / "fex" / "history").string();
         }
     }
+    if (const char* local = std::getenv("LOCALAPPDATA")) // Windows
+    {
+        if (*local)
+        {
+            return (std::filesystem::path(local) / "fex" / "history").string();
+        }
+    }
     if (const char* home = std::getenv("HOME"))
     {
         if (*home)
@@ -99,6 +106,7 @@ void print_repl_help()
 
 int run_repl(MathFont& font, ReplOptions opt)
 {
+    const term::OutputMode output_mode;
     if (opt.backend.empty())
     {
 #ifdef FEX_WITH_VULKAN

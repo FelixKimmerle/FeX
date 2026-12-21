@@ -80,96 +80,112 @@ enum class OverUnderKind : uint8_t
     Underset,
 };
 
+struct Node;
+
+// The payload of each NodeKind.
+struct RowData
+{
+    Node** items;
+    uint32_t count;
+};
+
+struct SymbolData
+{
+    uint32_t codepoint;
+    MathVariant variant;
+    bool is_large_op;
+};
+
+struct TextData
+{
+    const char* data;
+    uint32_t len;
+    MathVariant variant;
+    bool is_operator;
+};
+
+struct FracData
+{
+    Node* num;
+    Node* den;
+    bool has_bar;
+};
+
+struct SqrtData
+{
+    Node* body;
+    Node* degree;
+};
+
+struct ScriptsData
+{
+    Node* base;
+    Node* sub;
+    Node* sup;
+    LimitsMode limits;
+};
+
+struct DelimitedData
+{
+    uint32_t left_cp;
+    uint32_t right_cp;
+    Node* body;
+};
+
+struct AccentData
+{
+    uint32_t accent_cp;
+    Node* body;
+    bool wide;
+};
+
+struct OverUnderData
+{
+    OverUnderKind op_kind;
+    Node* body;
+    Node* annotation;
+};
+
+struct MatrixData
+{
+    uint32_t rows;
+    uint32_t cols;
+    Node** cells;
+    uint32_t left_delim;
+    uint32_t right_delim;
+    bool is_cases;
+    bool is_aligned;
+};
+
+struct SpaceData
+{
+    float mu;
+};
+
+struct StyleChangeData
+{
+    MathStyle style;
+    Node* body;
+};
+
 struct Node
 {
     NodeKind kind = NodeKind::Row;
     AtomClass atom_class = AtomClass::Ord;
 
     union {
-        struct
-        {
-            Node** items;
-            uint32_t count;
-        } row;
-
-        struct
-        {
-            uint32_t codepoint;
-            MathVariant variant;
-            bool is_large_op;
-        } symbol;
-
-        struct
-        {
-            const char* data;
-            uint32_t len;
-            MathVariant variant;
-            bool is_operator;
-        } text;
-
-        struct
-        {
-            Node* num;
-            Node* den;
-            bool has_bar;
-        } frac;
-
-        struct
-        {
-            Node* body;
-            Node* degree;
-        } sqrt;
-
-        struct
-        {
-            Node* base;
-            Node* sub;
-            Node* sup;
-            LimitsMode limits;
-        } scripts;
-
-        struct
-        {
-            uint32_t left_cp;
-            uint32_t right_cp;
-            Node* body;
-        } delimited;
-
-        struct
-        {
-            uint32_t accent_cp;
-            Node* body;
-            bool wide;
-        } accent;
-
-        struct
-        {
-            OverUnderKind op_kind;
-            Node* body;
-            Node* annotation;
-        } over_under;
-
-        struct
-        {
-            uint32_t rows;
-            uint32_t cols;
-            Node** cells;
-            uint32_t left_delim;
-            uint32_t right_delim;
-            bool is_cases;
-            bool is_aligned;
-        } matrix;
-
-        struct
-        {
-            float mu;
-        } space;
-
-        struct
-        {
-            MathStyle style;
-            Node* body;
-        } style_change;
+        RowData row;
+        SymbolData symbol;
+        TextData text;
+        FracData frac;
+        SqrtData sqrt;
+        ScriptsData scripts;
+        DelimitedData delimited;
+        AccentData accent;
+        OverUnderData over_under;
+        MatrixData matrix;
+        SpaceData space;
+        StyleChangeData style_change;
     };
 
     Node() : kind(NodeKind::Row), atom_class(AtomClass::Ord), row{nullptr, 0}
