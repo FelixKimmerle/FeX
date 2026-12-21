@@ -72,6 +72,8 @@ struct App
     bool show_metrics = false;
     float size = 48.0f;
     ImVec4 ink{0.93f, 0.94f, 0.97f, 1.0f};
+    bool has_background = false; // otherwise transparent
+    ImVec4 background{0.12f, 0.13f, 0.16f, 1.0f};
     std::string status;
 
     void draw();
@@ -155,11 +157,17 @@ void App::draw_input()
     ImGui::Checkbox("Display style", &display);
     ImGui::SameLine();
     ImGui::Checkbox("Metrics", &show_metrics);
-    ImGui::SameLine(0.0f, em * 1.5f);
+
     ImGui::SetNextItemWidth(em * 8.0f);
     ImGui::SliderFloat("Size", &size, 8.0f, 200.0f, "%.0f px");
     ImGui::SameLine();
     ImGui::ColorEdit4("Color", &ink.x, ImGuiColorEditFlags_NoInputs);
+    ImGui::SameLine(0.0f, em * 1.5f);
+    ImGui::Checkbox("Background", &has_background);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!has_background);
+    ImGui::ColorEdit4("##background", &background.x, ImGuiColorEditFlags_NoInputs);
+    ImGui::EndDisabled();
     ImGui::SameLine(0.0f, em * 1.5f);
     if (ImGui::Button("Export..."))
     {
@@ -194,8 +202,10 @@ void App::draw_preview(float height)
         ImGui::TextColored({0.95f, 0.4f, 0.4f, 1.0f}, "Column %d: %s", static_cast<int>(column), typed.error.c_str());
     }
 
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, has_background ? background : ImGui::GetStyleColorVec4(ImGuiCol_ChildBg));
     ImGui::BeginChild("preview", {0.0f, std::max(height, 80.0f)}, ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_HorizontalScrollbar);
+    ImGui::PopStyleColor();
     style.latex = shown_latex;
     const fex::ImGuiEquation& eq = math.get(shown_source, style);
     if (eq.ok)
@@ -217,7 +227,7 @@ void App::draw_preview(float height)
     ImGui::EndChild();
 }
 
-// The exported file has the size, style and color of the preview, on a transparent background.
+// The exported file has the size, style and colors of the preview.
 void App::export_file(const std::string& path)
 {
     fex::Arena arena;
@@ -227,14 +237,20 @@ void App::export_file(const std::string& path)
     {
         return;
     }
-    const auto channel = [](float v)
+    const auto to_rgba = [](const ImVec4& color)
     {
-        return static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+        const ImU32 c = ImGui::ColorConvertFloat4ToU32(color);
+        const auto channel = [c](int shift)
+        {
+            return static_cast<uint8_t>(c >> shift);
+        };
+        return fex::ColorRGBA{channel(IM_COL32_R_SHIFT), channel(IM_COL32_G_SHIFT), channel(IM_COL32_B_SHIFT),
+                              channel(IM_COL32_A_SHIFT)};
     };
     fex::RenderOptions opt;
     opt.font_size_px = size;
-    opt.fg = {channel(ink.x), channel(ink.y), channel(ink.z), channel(ink.w)};
-    opt.bg = {0, 0, 0, 0};
+    opt.fg = to_rgba(ink);
+    opt.bg = has_background ? to_rgba(background) : fex::ColorRGBA{0, 0, 0, 0};
     fex::LayoutOptions layout;
     layout.base_style = display ? fex::MathStyle::Display : fex::MathStyle::Text;
     layout.default_color = opt.fg.pack();
