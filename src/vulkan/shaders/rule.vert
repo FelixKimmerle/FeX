@@ -4,8 +4,6 @@ struct RuleData
 {
     vec2 pos_px;
     vec2 size_px;
-    uint color_rgba;
-    uint pad0;
 };
 
 layout(std430, set = 0, binding = 2) readonly buffer RuleBuffer
@@ -15,10 +13,9 @@ layout(std430, set = 0, binding = 2) readonly buffer RuleBuffer
 
 layout(push_constant) uniform PushConstants
 {
+    vec4 color; // premultiplied alpha
     vec2 inv_target_size;
 } pc;
-
-layout(location = 0) out vec4 v_color;
 
 void main()
 {
@@ -36,12 +33,4 @@ void main()
     vec2 px = inst.pos_px + c * inst.size_px;
     vec2 ndc = px * pc.inv_target_size * 2.0 - 1.0;
     gl_Position = vec4(ndc, 0.0, 1.0);
-
-    uint col = inst.color_rgba;
-    v_color = vec4(
-        float((col >> 24) & 0xFFu),
-        float((col >> 16) & 0xFFu),
-        float((col >> 8) & 0xFFu),
-        float(col & 0xFFu)
-    ) / 255.0;
 }
