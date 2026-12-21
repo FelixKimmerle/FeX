@@ -1,0 +1,197 @@
+# Builds the release bundles for Linux and Windows and tests them. Also called by release.yml.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # stops at the first error, also inside of pipes
+
+jobs:
+  linux:
+    name: Linux (portable build + distro tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-manylinux-${{ hashFiles('nobcpp.lock', 'nobcpp.cpp', 'fex_build.hpp', 'packaging/manylinux_deps.sh') }}
+          restore-keys: deps-manylinux-
+
+      - name: Build (manylinux_2_28)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src quay.io/pypa/manylinux_2_28_x86_64 sh -c '
+            set -e
+            git config --global --add safe.directory "*"
+            sh packaging/manylinux_deps.sh
+            g++ -std=c++20 -O2 -pthread -o nobcpp nobcpp.cpp
+            ./nobcpp release --static-runtime --gui'
+          sudo chown -R "$(id -u):$(id -g)" build nobcpp
+
+      - name: Test on Linux distributions
+        run: |
+          for image in ubuntu:20.04 ubuntu:24.04 debian:12 rockylinux:8 fedora:latest archlinux:latest; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD/build/release:/fex:ro" "$image" sh -c '
+              set -e
+              if ldd /fex/fex /fex/fex_gui /fex/tests | grep "not found"; then
+                exit 1
+              fi
+              /fex/tests --no-gpu
+              /fex/fex "x = sqrt(2)" -o /tmp/out.png
+              /fex/fex "x = sqrt(2)" -o /tmp/out.svg'
+            echo "::endgroup::"
+          done
+
+      - name: Install a CPU Vulkan driver and the validation layer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers xvfb
+
+      - name: Vulkan and GUI tests
+        run: |
+          build/release/tests
+          build/release/fex_gui --validate --screenshot gui.png | tee gui.txt
+          grep "GPU renderer" gui.txt
+          build/release/fex_gui --validate --animate --frames 300 --screenshot /tmp/animate.png
+          build/release/fex_gui --validate --cpu --animate --frames 300 --screenshot gui-cpu.png
+          SDL_VIDEO_DRIVER=x11 xvfb-run -a build/release/fex_gui --validate --frames 30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-linux
+          path: gui*.png
+
+      - name: Bundle
+        run: |
+          sh packaging/bundle.sh fex-linux-x86_64
+          tar czf fex-linux-x86_64.tar.gz fex-linux-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-linux
+          path: fex-linux-x86_64.tar.gz
+
+  sanitizers:
+    name: Linux (ASan + UBSan, fuzzing)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang, glslc, a CPU Vulkan driver, and X11 headers for SDL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-rt-dev glslc mesa-vulkan-drivers vulkan-validationlayers \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev
+
+      - uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-ubuntu-${{ hashFiles('nobcpp.lock', 'nobcpp.cpp', 'fex_build.hpp') }}
+          restore-keys: deps-ubuntu-
+
+      - name: Build with sanitizers
+        run: |
+          g++ -std=c++20 -O2 -pthread -o nobcpp nobcpp.cpp
+          ./nobcpp asan --gui
+
+      - name: Tests
+        run: build/asan/tests --no-gpu
+
+      - name: Vulkan and GUI tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0 # the driver leaks
+        run: |
+          build/asan/tests vulkan
+          build/asan/fex_gui --validate --animate --frames 300 --screenshot /tmp/gpu.png
+          build/asan/fex_gui --validate --cpu --animate --frames 300 --screenshot /tmp/cpu.png
+
+      - name: Build without Vulkan and embedded font
+        run: ./nobcpp --no-vulkan --no-embed-font
+
+      - name: Fuzz the parsers and the layout (60 s)
+        env:
+          CXX: clang++
+          CC: clang
+        run: |
+          ./nobcpp --fuzz --no-vulkan
+          mkdir -p fuzz-out fuzz-corpus
+          cd fuzz-out
+          ../build/debug-fuzz/fuzz_parsers -dict=../tests/fuzz/fex.dict -max_len=2048 -max_total_time=60 \
+            ../fuzz-corpus ../tests/fuzz/corpus
+
+      - name: Upload fuzzer findings
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: fuzz-out/
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows (clang-cl)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/windows-toolchain
+
+      - uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-windows-${{ hashFiles('nobcpp.lock', 'nobcpp.cpp', 'fex_build.hpp') }}
+          restore-keys: deps-windows-
+
+      - name: Build
+        shell: cmd
+        env:
+          CXX: clang-cl
+        run: |
+          clang-cl /nologo /std:c++20 /EHsc /O2 nobcpp.cpp /Fe:nobcpp.exe || exit /b 1
+          nobcpp.exe release --gui
+
+      - name: Tests
+        run: |
+          build/release/tests.exe
+          build/release/fex.exe 'α^2 + sqrt(β)' -b cpu -o 'grün.png'
+          test -s 'grün.png'
+          build/release/fex_gui.exe --validate --screenshot gui.png | tee gui.txt
+          grep "GPU renderer" gui.txt
+          build/release/fex_gui.exe --validate --cpu --animate --frames 300 --screenshot gui-cpu.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-windows
+          path: gui*.png
+
+      - name: Bundle
+        run: |
+          sh packaging/bundle.sh fex-windows-x64
+          7z a fex-windows-x64.zip fex-windows-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-windows
+          path: fex-windows-x64.zip

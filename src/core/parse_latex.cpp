@@ -398,7 +398,7 @@ class LatexParser
         }
         if (static_cast<unsigned char>(c) >= 0x80u)
         {
-            return make_symbol(arena_, decode_utf8(s_, pos_), AtomClass::Ord, MathVariant::Normal);
+            return make_unicode_symbol(arena_, decode_utf8(s_, pos_));
         }
 
         ++pos_;

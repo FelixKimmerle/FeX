@@ -47,10 +47,8 @@ std::shared_ptr<nob::Target> add_gui_dependencies(nob::Build& b, const FexTarget
                         .options = {"SDL_SHARED=OFF", "SDL_STATIC=ON", "SDL_TEST_LIBRARY=OFF", "SDL_AUDIO=OFF"}});
 
     auto volk_src = b.fetch("volk", {.git = "https://github.com/zeux/volk", .ref = "vulkan-sdk-1.4.363.0"});
-    auto volk = b.static_lib("volk");
-    volk->add_source("examples/imgui/volk_impl.cpp").system_include_dir(volk_src->dir(), /*public=*/true);
+    auto volk = b.header_lib("volk", volk_src->dir(), /*system=*/true); // compiled in vulkan_window.cpp
     volk->define("VK_NO_PROTOTYPES", /*public=*/true);
-    volk->flags.warnings = nob::Warnings::Off;
     volk->link(fex.vulkan_headers);
     if (!nob::target_windows)
     {

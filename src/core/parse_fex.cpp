@@ -707,7 +707,7 @@ class FexParser
             else if (static_cast<unsigned char>(t.text[0]) >= 0x80u)
             {
                 size_t p = 0;
-                d = make_symbol(arena_, decode_utf8(t.text, p), AtomClass::Ord, MathVariant::Normal);
+                d = make_unicode_symbol(arena_, decode_utf8(t.text, p));
             }
             else
             {

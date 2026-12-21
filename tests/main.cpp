@@ -221,6 +221,7 @@ void test_dual_parser_equiv()
     check_ast_equiv("cases(x, x >= 0; -x, x < 0)", "\\begin{cases} x & x \\ge 0 \\\\ -x & x < 0 \\end{cases}");
     check_ast_equiv("hat(x) + vec(v) in bb(R)^3", "\\hat{x} + \\vec{v} \\in \\mathbb{R}^3");
     check_ast_equiv("x_i^2", "x^2_i");
+    check_ast_equiv("α ≤ ∑_(n=1)^∞ β_n", "\\alpha \\le \\sum_{n=1}^{\\infty} \\beta_n");
     check_ast_equiv("x_i^2", "x_{i}^{2}");
     check_ast_equiv("overbrace(a + b)^n", "\\overbrace{a + b}^{n}");
     check_ast_equiv("underbrace(a + b)_n", "\\underbrace{a + b}_{n}");
@@ -686,9 +687,12 @@ void test_vulkan_host_device()
 
 } // namespace
 
+// Usage: tests [--no-gpu | <part of a test name>]
 int main(int argc, char** argv)
 {
-    const std::string filter = argc > 1 ? argv[1] : "";
+    const std::string arg = argc > 1 ? argv[1] : "";
+    const bool no_gpu = arg == "--no-gpu";
+    const std::string filter = no_gpu ? "" : arg;
     const std::vector<TestCase> tests = {
         {"arena", test_arena},
         {"font_math_table", test_font_math_table},
@@ -707,7 +711,7 @@ int main(int argc, char** argv)
     int ran = 0;
     for (const auto& t : tests)
     {
-        if (!filter.empty() && t.name.find(filter) == std::string::npos)
+        if (t.name.find(filter) == std::string::npos || (no_gpu && t.name.starts_with("vulkan")))
         {
             continue;
         }

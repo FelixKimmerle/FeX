@@ -1,0 +1,27 @@
+# Visual Studio's clang-cl, the Vulkan SDK (glslc, validation layer), ninja, and Mesa's CPU Vulkan driver,
+# because the runners have no GPU.
+name: Windows toolchain
+description: clang-cl, Vulkan SDK, ninja, lavapipe
+runs:
+  using: composite
+  steps:
+    - uses: jakoch/install-vulkan-sdk-action@v1
+      with:
+        install_runtime: true
+        cache: true
+    - uses: ilammy/msvc-dev-cmd@v1
+    # First in PATH: the MSVC library needs a matching clang, the runner's own LLVM may be older.
+    - shell: pwsh
+      run: |
+        "$env:VCINSTALLDIR\Tools\Llvm\x64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+        python -m pip install --quiet ninja
+    # Registered like an installed driver: the loader ignores VK_DRIVER_FILES in elevated processes.
+    - shell: pwsh
+      run: |
+        $v = "26.3.1"
+        Invoke-WebRequest -Uri "https://github.com/pal1000/mesa-dist-win/releases/download/$v/mesa3d-$v-release-msvc.7z" -OutFile "$env:RUNNER_TEMP\mesa.7z"
+        7z x "$env:RUNNER_TEMP\mesa.7z" "-o$env:RUNNER_TEMP\mesa" -y | Out-Null
+        $icd = (Get-ChildItem "$env:RUNNER_TEMP\mesa\x64" -Filter "lvp_icd*.json" | Select-Object -First 1).FullName
+        $key = "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers"
+        if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+        New-ItemProperty -Path $key -Name $icd -Value 0 -PropertyType DWord -Force | Out-Null

@@ -1,0 +1,35 @@
+# Publishes the bundles that CI built and tested for every tag v*. Four-part tags (v0.0.0.1) and tags with
+# a suffix (v0.1.0-rc1) become pre-releases.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          path: dist
+          merge-multiple: true
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=""
+          if [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+){3}$ || "$TAG" == *-* ]]; then
+            prerelease="--prerelease"
+          fi
+          gh release create "$TAG" dist/* --verify-tag --generate-notes $prerelease
