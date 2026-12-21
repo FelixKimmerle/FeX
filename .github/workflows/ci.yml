@@ -68,6 +68,7 @@ jobs:
       - name: Vulkan and GUI tests
         run: |
           build/release/tests
+          bash tests/cli_errors.sh build/release/fex
           build/release/fex_gui --validate --screenshot gui.png | tee gui.txt
           grep "GPU renderer" gui.txt
           build/release/fex_gui --validate --animate --frames 300 --screenshot /tmp/animate.png
@@ -175,6 +176,7 @@ jobs:
       - name: Tests
         run: |
           build/release/tests.exe
+          bash tests/cli_errors.sh build/release/fex.exe
           build/release/fex.exe 'α^2 + sqrt(β)' -b cpu -o 'grün.png'
           test -s 'grün.png'
           build/release/fex_gui.exe --validate --screenshot gui.png | tee gui.txt

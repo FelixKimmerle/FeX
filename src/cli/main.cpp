@@ -8,12 +8,16 @@
 #include "repl.hpp"
 #include "terminal.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -23,6 +27,7 @@ void print_usage(const char* argv0)
 {
     std::fprintf(stderr,
                  "Usage: %s [options] [expression]\n"
+                 "       %s [options] -- <expression that starts with '-'>\n"
                  "\n"
                  "Options:\n"
                  "  -o, --output <path>        Output .png or .svg path\n"
@@ -42,7 +47,104 @@ void print_usage(const char* argv0)
                  "      --bench [N]            Run timing benchmark\n"
                  "      --validate             Enable Vulkan validation layers\n"
                  "  -h, --help                 Show this help\n",
-                 argv0);
+                 argv0, argv0);
+}
+
+constexpr std::string_view kLongOptions[] = {
+    "--output", "--interactive", "--latex", "--size",   "--sizes",    "--backend", "--font",     "--fg",   "--bg",
+    "--dark",   "--transparent", "--pad",   "--inline", "--dump-ast", "--bench",   "--validate", "--help",
+};
+
+[[noreturn]] void fail(const std::string& message)
+{
+    std::fprintf(stderr, "fex: %s\n", message.c_str());
+    std::exit(1);
+}
+
+// Number of inserted, removed and replaced characters between two words.
+size_t edit_distance(std::string_view a, std::string_view b)
+{
+    std::vector<size_t> row(b.size() + 1);
+    std::iota(row.begin(), row.end(), size_t{0});
+    for (size_t i = 1; i <= a.size(); ++i)
+    {
+        size_t diagonal = std::exchange(row[0], i);
+        for (size_t j = 1; j <= b.size(); ++j)
+        {
+            const size_t replaced = diagonal + (a[i - 1] == b[j - 1] ? 0 : 1);
+            diagonal = std::exchange(row[j], std::min({row[j] + 1, row[j - 1] + 1, replaced}));
+        }
+    }
+    return row.back();
+}
+
+// The option that `arg` is probably meant to be: "--out", "--ouptut" and "-output" are --output. Empty if none.
+std::string_view similar_option(std::string_view arg)
+{
+    const std::string_view word = arg.substr(std::min(arg.find_first_not_of('-'), arg.size()));
+    if (word.size() < 3 || word.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") != std::string_view::npos)
+    {
+        return {}; // more likely math: -x^2
+    }
+    const std::string name = "--" + std::string(word);
+    const size_t max_typos = word.size() < 5 ? 1 : 2;
+    for (const std::string_view option : kLongOptions)
+    {
+        if (option.starts_with(name) || edit_distance(option, name) <= max_typos)
+        {
+            return option;
+        }
+    }
+    return {};
+}
+
+[[noreturn]] void fail_unknown_option(const std::string& arg)
+{
+    const std::string_view similar = similar_option(arg);
+    if (!similar.empty())
+    {
+        fail("unknown option '" + arg + "', did you mean " + std::string(similar) + "?");
+    }
+    fail("unknown option '" + arg +
+         "', see --help. An equation that starts with '-' goes after '--': fex -o out.png -- '" + arg + "'");
+}
+
+bool is_file_name(std::string_view arg)
+{
+    return fex::cli::ends_with_ci(arg, ".png") || fex::cli::ends_with_ci(arg, ".svg") ||
+           fex::cli::has_unsupported_extension(arg);
+}
+
+float parse_number(std::string_view option, const char* value, bool allow_zero)
+{
+    char* end = nullptr;
+    const float number = std::strtof(value, &end);
+    if (end == value || *end != '\0' || !std::isfinite(number) || number < 0.0f || (number == 0.0f && !allow_zero))
+    {
+        fail(std::string(option) + " needs a " + (allow_zero ? "number" : "positive number") + " in px, not '" + value +
+             "'");
+    }
+    return number;
+}
+
+// Shows the equation with a marker below the error.
+void print_parse_error(const std::string& expr, const fex::ParseResult& result, bool latex)
+{
+    std::fprintf(stderr, "fex: %s\n", result.error_message.c_str());
+    if (expr.find('\n') == std::string::npos)
+    {
+        const auto end = expr.begin() + static_cast<std::ptrdiff_t>(std::min(result.error_offset, expr.size()));
+        const auto column = std::count_if(expr.begin(), end,
+                                          [](char c)
+                                          {
+                                              return (c & 0xC0) != 0x80; // counts UTF-8 characters
+                                          });
+        std::fprintf(stderr, "  %s\n  %*s^\n", expr.c_str(), static_cast<int>(column), "");
+    }
+    if (!latex && expr.find('\\') != std::string::npos)
+    {
+        std::fprintf(stderr, "This looks like LaTeX, which needs the option -l.\n");
+    }
 }
 
 } // namespace
@@ -63,15 +165,34 @@ int main(int argc, char** argv)
     std::vector<float> sizes;
     fex::RenderOptions ropt;
 
+    bool options_ended = false;
+    auto add_to_expr = [&](std::string_view part)
+    {
+        if (!expr.empty())
+        {
+            expr += ' ';
+        }
+        expr += part;
+    };
+
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view arg = argv[i];
-        auto need_val = [&](const char* opt) -> const char*
+        if (options_ended)
+        {
+            add_to_expr(arg);
+            continue;
+        }
+        auto need_val = [&]() -> const char*
         {
             if (i + 1 >= argc)
             {
-                std::fprintf(stderr, "fex: missing value for %s\n", opt);
-                std::exit(1);
+                fail(std::string(arg) + " needs a value");
+            }
+            const std::string_view next = argv[i + 1];
+            if (next.size() > 1 && next[0] == '-' && (next[1] < '0' || next[1] > '9') && next[1] != '.')
+            {
+                fail(std::string(arg) + " needs a value, but is followed by '" + argv[i + 1] + "'");
             }
             return argv[++i];
         };
@@ -83,7 +204,7 @@ int main(int argc, char** argv)
         }
         else if (arg == "-o" || arg == "--output")
         {
-            output_path = need_val("--output");
+            output_path = need_val();
         }
         else if (arg == "-i" || arg == "--interactive")
         {
@@ -95,33 +216,32 @@ int main(int argc, char** argv)
         }
         else if (arg == "-s" || arg == "--size")
         {
-            ropt.font_size_px = std::strtof(need_val("--size"), nullptr);
+            ropt.font_size_px = parse_number(arg, need_val(), /*allow_zero=*/false);
         }
         else if (arg == "--sizes")
         {
-            sizes = fex::cli::parse_sizes_list(need_val("--sizes"));
+            const std::string list = need_val();
+            sizes = fex::cli::parse_sizes_list(list);
             if (sizes.empty())
             {
-                std::fprintf(stderr, "fex: invalid --sizes list\n");
-                return 1;
+                fail("--sizes needs positive numbers like 32,64,128, not '" + list + "'");
             }
         }
         else if (arg == "-b" || arg == "--backend")
         {
-            backend = need_val("--backend");
+            backend = need_val();
         }
         else if (arg == "--font")
         {
-            font_path = need_val("--font");
+            font_path = need_val();
         }
         else if (arg == "--fg" || arg == "--bg")
         {
-            const char* v = need_val(arg == "--fg" ? "--fg" : "--bg");
+            const std::string v = need_val();
             fex::ColorRGBA& dst = (arg == "--fg") ? ropt.fg : ropt.bg;
             if (!fex::ColorRGBA::parse_hex(v, dst))
             {
-                std::fprintf(stderr, "fex: invalid hex color '%s'\n", v);
-                return 1;
+                fail(std::string(arg) + " needs a color like #RRGGBB or #RRGGBBAA, not '" + v + "'");
             }
         }
         else if (arg == "--dark")
@@ -135,7 +255,7 @@ int main(int argc, char** argv)
         }
         else if (arg == "--pad")
         {
-            ropt.padding_px = std::strtof(need_val("--pad"), nullptr);
+            ropt.padding_px = parse_number(arg, need_val(), /*allow_zero=*/true);
         }
         else if (arg == "--inline")
         {
@@ -169,19 +289,22 @@ int main(int argc, char** argv)
             ss << std::cin.rdbuf();
             expr = ss.str();
         }
-        else if (!arg.empty() && arg[0] == '-' && expr.empty())
+        else if (arg == "--")
         {
-            std::fprintf(stderr, "fex: unknown option '%s'\n", argv[i]);
-            print_usage(argv[0]);
-            return 1;
+            options_ended = true;
+        }
+        // After the start of an equation, "-y" may belong to it: fex x -y
+        else if (arg.starts_with('-') && (expr.empty() || arg.starts_with("--") || !similar_option(arg).empty()))
+        {
+            fail_unknown_option(argv[i]);
+        }
+        else if (is_file_name(arg))
+        {
+            fail("'" + std::string(arg) + "' looks like a file name, did you mean -o " + std::string(arg) + "?");
         }
         else
         {
-            if (!expr.empty())
-            {
-                expr += ' ';
-            }
-            expr += arg;
+            add_to_expr(arg);
         }
     }
 
@@ -194,6 +317,11 @@ int main(int argc, char** argv)
     while (!expr.empty() && (expr.back() == '\n' || expr.back() == '\r'))
     {
         expr.pop_back();
+    }
+
+    if (expr.empty() && !interactive && (!output_path.empty() || !term::is_tty_in()))
+    {
+        fail("no equation given, for example: fex 'x^2 + 1' -o out.png");
     }
 
     if (interactive || (expr.empty() && term::is_tty_in()))
@@ -215,17 +343,11 @@ int main(int argc, char** argv)
         return fex::cli::run_repl(font, std::move(r_opt));
     }
 
-    if (expr.empty())
-    {
-        print_usage(argv[0]);
-        return 1;
-    }
-
     fex::Arena arena;
     fex::ParseResult pr = use_latex ? fex::parse_latex(expr, arena) : fex::parse_fex(expr, arena);
     if (!pr.ok)
     {
-        std::fprintf(stderr, "fex: parse error at offset %zu: %s\n", pr.error_offset, pr.error_message.c_str());
+        print_parse_error(expr, pr, use_latex);
         return 1;
     }
 
@@ -274,8 +396,7 @@ int main(int argc, char** argv)
 
     if (output_path.empty())
     {
-        std::fprintf(stderr, "fex: specify -o <output.png|output.svg> (or --dump-ast / --bench)\n");
-        return 1;
+        fail("no output file given, add for example: -o out.png");
     }
 
 #ifdef FEX_WITH_VULKAN

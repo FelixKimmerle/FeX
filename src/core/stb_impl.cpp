@@ -75,7 +75,7 @@ bool write_png(const std::string& path, const ImageRGBA& img, std::string* err)
     {
         if (err)
         {
-            *err = "stbi_write_png failed for " + path;
+            *err = "cannot write '" + path + "'";
         }
         return false;
     }
