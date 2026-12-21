@@ -183,6 +183,8 @@ void LineEditor::load_history(const std::string& path)
 
 void LineEditor::save_history_line(const std::string& path, const std::string& line)
 {
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     std::ofstream out(path, std::ios::app);
     out << line << "\n";
 }
@@ -624,7 +626,12 @@ void LineEditor::complete()
             std::string scan = dir.empty() ? "." : dir;
             if (!dir.empty() && dir[0] == '~')
             {
-                if (const char* home = std::getenv("HOME"))
+                const char* home = std::getenv("HOME");
+                if (!home)
+                {
+                    home = std::getenv("USERPROFILE"); // Windows
+                }
+                if (home)
                 {
                     scan = home + dir.substr(1);
                 }

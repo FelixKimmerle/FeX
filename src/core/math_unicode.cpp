@@ -457,6 +457,18 @@ Node* make_symbol(Arena& arena, uint32_t cp, AtomClass cls, MathVariant var, boo
     return n;
 }
 
+Node* make_unicode_symbol(Arena& arena, uint32_t cp)
+{
+    for (const auto& s : kSymbols)
+    {
+        if (s.codepoint == cp)
+        {
+            return make_symbol(arena, cp, s.atom_class, s.variant, s.is_large_op);
+        }
+    }
+    return make_symbol(arena, cp, AtomClass::Ord, MathVariant::Normal);
+}
+
 Node* make_text(Arena& arena, std::string_view text, MathVariant var, bool is_op, AtomClass cls)
 {
     std::string_view copied = arena.copy_string(text);

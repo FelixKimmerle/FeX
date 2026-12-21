@@ -113,6 +113,7 @@ class LatexParser
     std::string_view s_;
     size_t pos_ = 0;
     Arena& arena_;
+    int nesting_ = 0;
     bool ok_ = true;
     size_t err_off_ = 0;
     std::string err_msg_;
@@ -368,6 +369,12 @@ class LatexParser
 
     Node* parse_atom()
     {
+        const NestingGuard guard(nesting_);
+        if (nesting_ > kMaxNesting)
+        {
+            fail(pos_, "expression is nested too deeply");
+            return nullptr;
+        }
         skip_ws();
         if (pos_ >= s_.size())
         {
@@ -391,7 +398,7 @@ class LatexParser
         }
         if (static_cast<unsigned char>(c) >= 0x80u)
         {
-            return make_symbol(arena_, decode_utf8(s_, pos_), AtomClass::Ord, MathVariant::Normal);
+            return make_unicode_symbol(arena_, decode_utf8(s_, pos_));
         }
 
         ++pos_;

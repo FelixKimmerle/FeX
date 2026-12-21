@@ -5,8 +5,6 @@
 #include "layout.hpp"
 #include "vk_memory.hpp"
 
-#include <vulkan/vulkan.h>
-
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -41,17 +39,13 @@ struct GlyphKeyHash
     }
 };
 
-// Shelf-packed R8_UNORM GPU glyph atlas with lazy stb_truetype rasterization and staging uploads.
+// Glyph pixels wait in a host-visible staging buffer with one region per frame in flight.
 class GlyphAtlas
 {
   public:
-    bool init(VkDevice device, DeviceMemoryPool& pool, const MathFont* font, uint32_t atlas_size);
-    void shutdown(VkDevice device, DeviceMemoryPool& pool);
+    bool init(DeviceMemoryPool& pool, const MathFont* font, uint32_t atlas_size, uint32_t frame_slots);
+    void shutdown(DeviceMemoryPool& pool);
 
-    VkImage image() const
-    {
-        return image_;
-    }
     VkImageView view() const
     {
         return view_;
@@ -61,14 +55,26 @@ class GlyphAtlas
         return sampler_;
     }
 
-    // Ensures every glyph in `dl` at `font_size_px` is resident in the GPU atlas.
-    // Records any required layout transition and buffer-to-image copies into `cmd`.
-    void prepare_glyphs(VkCommandBuffer cmd, const DrawList& dl, float font_size_px);
+    // Ensures every glyph in `dl` at `font_size_px` is resident in the GPU atlas and records the
+    // needed layout transitions and copies into `cmd`. False when the atlas or the staging region is full.
+    bool prepare_glyphs(const VulkanFunctions& vk, VkCommandBuffer cmd, const DrawList& dl, float font_size_px);
 
-    // Resets staging write cursor (safe after caller waits on command buffer fence).
-    void reset_staging_cursor()
+    // Forgets all glyphs. Safe while earlier submissions still sample the atlas: the next upload waits for them.
+    void clear();
+
+    // Starts writing to the staging region of `slot`, which the GPU must be done with.
+    void select_slot(uint32_t slot)
     {
+        slot_ = slot;
         staging_cursor_ = 0;
+    }
+    VkDeviceSize staging_cursor() const
+    {
+        return staging_cursor_;
+    }
+    void rewind_staging(VkDeviceSize cursor)
+    {
+        staging_cursor_ = cursor;
     }
 
     const AtlasEntry* find(uint32_t glyph_id, float px_size) const;
@@ -76,7 +82,6 @@ class GlyphAtlas
     static uint32_t quantize_px(float px_size);
 
   private:
-    bool ensure_staging_capacity(VkDevice device, DeviceMemoryPool& pool, VkDeviceSize needed);
     bool pack_rect(int w, int h, int& out_x, int& out_y);
 
     const MathFont* font_ = nullptr;
@@ -90,8 +95,9 @@ class GlyphAtlas
     VkBuffer staging_buf_ = VK_NULL_HANDLE;
     MemoryAllocation staging_mem_{};
     uint8_t* staging_ptr_ = nullptr;
-    VkDeviceSize staging_size_ = 0;
-    VkDeviceSize staging_cursor_ = 0;
+    VkDeviceSize staging_slot_size_ = 0;
+    VkDeviceSize staging_cursor_ = 0; // relative to the slot's region
+    uint32_t slot_ = 0;
 
     int shelf_x_ = 1;
     int shelf_y_ = 1;

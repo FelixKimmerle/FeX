@@ -35,6 +35,13 @@ std::string default_history_path()
             return (std::filesystem::path(xdg) / "fex" / "history").string();
         }
     }
+    if (const char* local = std::getenv("LOCALAPPDATA")) // Windows
+    {
+        if (*local)
+        {
+            return (std::filesystem::path(local) / "fex" / "history").string();
+        }
+    }
     if (const char* home = std::getenv("HOME"))
     {
         if (*home)
@@ -99,14 +106,7 @@ void print_repl_help()
 
 int run_repl(MathFont& font, ReplOptions opt)
 {
-    if (opt.backend.empty())
-    {
-#ifdef FEX_WITH_VULKAN
-        opt.backend = "vulkan";
-#else
-        opt.backend = "cpu";
-#endif
-    }
+    const term::OutputMode output_mode;
 
     Arena last_arena;
     Arena preview_arena;
@@ -184,7 +184,8 @@ int run_repl(MathFont& font, ReplOptions opt)
     }
 
     std::printf("FeX interactive (%s, backend=%s, size=%.0fpx) - :help for commands, Esc for Helix mode\n",
-                opt.latex ? "latex" : "fex", opt.backend.c_str(), static_cast<double>(opt.render.font_size_px));
+                opt.latex ? "latex" : "fex", opt.backend.empty() ? "auto" : opt.backend.c_str(),
+                static_cast<double>(opt.render.font_size_px));
 
     const std::string prompt_insert = "\x1b[32m❯\x1b[0m ";
     const std::string prompt_normal = "\x1b[34m❮\x1b[0m ";

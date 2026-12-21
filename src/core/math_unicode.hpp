@@ -56,6 +56,8 @@ Node* merge_primes_into_sup(Arena& arena, Node* sup, const std::vector<Node*>& p
 Node* make_row(Arena& arena, Node* const* items, uint32_t count);
 Node* make_symbol(Arena& arena, uint32_t cp, AtomClass cls = AtomClass::Ord, MathVariant var = MathVariant::Auto,
                   bool large_op = false);
+// A symbol typed as a Unicode character: same as its name if it has one ("∑" is sum, "α" is alpha).
+Node* make_unicode_symbol(Arena& arena, uint32_t cp);
 Node* make_text(Arena& arena, std::string_view text, MathVariant var = MathVariant::Normal, bool is_op = false,
                 AtomClass cls = AtomClass::Ord);
 Node* make_frac(Arena& arena, Node* num, Node* den, bool has_bar = true);

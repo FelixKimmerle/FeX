@@ -1,3 +1,7 @@
 # nobcpp.lock: the exact commits of fetched dependencies, commit this file.
 # './nobcpp update' moves tags and branches to their current commit.
+SDL3	https://github.com/libsdl-org/SDL	release-3.4.18	829a65d769d935c4852f8159e964312c0957260a
+Vulkan-Headers	https://github.com/KhronosGroup/Vulkan-Headers	vulkan-sdk-1.4.363.0	6802bb4733b63ed5efd3adb308a6c885ef180ea1
+imgui	https://github.com/ocornut/imgui	docking	59cd7cafc206d694cc0564d440778af9940ab4be
 stb	https://github.com/nothings/stb	master	21866938dc8288aec83f31bb02e655a0d3847cd7
+volk	https://github.com/zeux/volk	vulkan-sdk-1.4.363.0	54fc0d7a72887cbfc5b030d26897b2b40ac53fb8

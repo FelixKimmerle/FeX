@@ -238,6 +238,8 @@ class FexParser
     size_t err_off_ = 0;
     std::string err_msg_;
     int pipe_depth_ = 0;
+    int nesting_ = 0;
+    int chained_fracs_ = 0;
 
     const Token& peek(size_t ahead = 0) const
     {
@@ -278,6 +280,15 @@ class FexParser
     ParseResult result() const
     {
         return {nullptr, ok_, err_off_, err_msg_};
+    }
+
+    bool nesting_ok(size_t off)
+    {
+        if (nesting_ > kMaxNesting || chained_fracs_ > kMaxNesting)
+        {
+            fail(off, "expression is nested too deeply");
+        }
+        return ok_;
     }
 
     static bool is_stop_token(const Token& t, const std::vector<std::string_view>& stops, int pipe_depth)
@@ -356,6 +367,12 @@ class FexParser
                     return nullptr;
                 }
                 advance();
+                // a/b/c/... nests one level per '/' without any parser recursion.
+                chained_fracs_ += items.back()->kind == NodeKind::Frac ? 1 : 0;
+                if (!nesting_ok(t.offset))
+                {
+                    return nullptr;
+                }
                 if (is_stop_token(peek(), stops, pipe_depth_))
                 {
                     fail(t.offset, "missing denominator after '/'");
@@ -378,6 +395,11 @@ class FexParser
 
     Node* parse_unary_prefix(const Token& t, bool is_script)
     {
+        const NestingGuard guard(nesting_);
+        if (!nesting_ok(t.offset))
+        {
+            return nullptr;
+        }
         advance();
         Node* op = make_symbol(arena_, t.text == "-" ? 0x2212u : '+', AtomClass::Bin, MathVariant::Normal);
         Node* rest = is_script ? parse_script_arg() : parse_frac_operand();
@@ -628,7 +650,8 @@ class FexParser
 
     void parse_primary_into(std::vector<Node*>& out, bool allow_script_call)
     {
-        if (!ok_)
+        const NestingGuard guard(nesting_);
+        if (!ok_ || !nesting_ok(peek().offset))
         {
             return;
         }
@@ -684,7 +707,7 @@ class FexParser
             else if (static_cast<unsigned char>(t.text[0]) >= 0x80u)
             {
                 size_t p = 0;
-                d = make_symbol(arena_, decode_utf8(t.text, p), AtomClass::Ord, MathVariant::Normal);
+                d = make_unicode_symbol(arena_, decode_utf8(t.text, p));
             }
             else
             {

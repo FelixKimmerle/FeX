@@ -16,7 +16,6 @@ layout(std430, set = 0, binding = 2) readonly buffer RuleBuffer
 layout(push_constant) uniform PushConstants
 {
     vec2 inv_target_size;
-    vec2 origin_offset_px;
 } pc;
 
 layout(location = 0) out vec4 v_color;
@@ -34,7 +33,7 @@ void main()
     vec2 c = corners[gl_VertexIndex];
     RuleData inst = g_rules.instances[gl_InstanceIndex];
 
-    vec2 px = inst.pos_px + pc.origin_offset_px + c * inst.size_px;
+    vec2 px = inst.pos_px + c * inst.size_px;
     vec2 ndc = px * pc.inv_target_size * 2.0 - 1.0;
     gl_Position = vec4(ndc, 0.0, 1.0);
 

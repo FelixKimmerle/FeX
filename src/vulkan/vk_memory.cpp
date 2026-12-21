@@ -16,12 +16,13 @@ VkDeviceSize align_up(VkDeviceSize val, VkDeviceSize alignment)
 }
 } // namespace
 
-void DeviceMemoryPool::init(VkPhysicalDevice phys, VkDevice device, VkDeviceSize default_block_size)
+void DeviceMemoryPool::init(const VulkanFunctions& vk, VkPhysicalDevice phys, VkDevice device,
+                            VkDeviceSize default_block_size)
 {
-    phys_ = phys;
+    vk_ = &vk;
     device_ = device;
     default_block_size_ = std::max<VkDeviceSize>(default_block_size, 1024ull * 1024ull);
-    vkGetPhysicalDeviceMemoryProperties(phys_, &mem_props_);
+    vk_->GetPhysicalDeviceMemoryProperties(phys, &mem_props_);
 }
 
 void DeviceMemoryPool::shutdown()
@@ -32,13 +33,12 @@ void DeviceMemoryPool::shutdown()
         {
             if (b.memory != VK_NULL_HANDLE)
             {
-                vkFreeMemory(device_, b.memory, nullptr);
+                vk_->FreeMemory(device_, b.memory, nullptr);
             }
         }
     }
     blocks_.clear();
     device_ = VK_NULL_HANDLE;
-    phys_ = VK_NULL_HANDLE;
 }
 
 bool DeviceMemoryPool::find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags required, uint32_t& out_index) const
@@ -73,7 +73,7 @@ bool DeviceMemoryPool::allocate(const VkMemoryRequirements& reqs, VkMemoryProper
         mai.allocationSize = size;
         mai.memoryTypeIndex = mem_type;
         VkDeviceMemory mem = VK_NULL_HANDLE;
-        if (vkAllocateMemory(device_, &mai, nullptr, &mem) != VK_SUCCESS)
+        if (vk_->AllocateMemory(device_, &mai, nullptr, &mem) != VK_SUCCESS)
         {
             return false;
         }
@@ -123,7 +123,7 @@ bool DeviceMemoryPool::allocate(const VkMemoryRequirements& reqs, VkMemoryProper
     mai.allocationSize = default_block_size_;
     mai.memoryTypeIndex = mem_type;
     VkDeviceMemory mem = VK_NULL_HANDLE;
-    if (vkAllocateMemory(device_, &mai, nullptr, &mem) != VK_SUCCESS)
+    if (vk_->AllocateMemory(device_, &mai, nullptr, &mem) != VK_SUCCESS)
     {
         return false;
     }
@@ -149,7 +149,7 @@ void DeviceMemoryPool::free(const MemoryAllocation& alloc)
     }
     if (alloc.dedicated)
     {
-        vkFreeMemory(device_, alloc.memory, nullptr);
+        vk_->FreeMemory(device_, alloc.memory, nullptr);
         return;
     }
     if (alloc.block_index >= blocks_.size())

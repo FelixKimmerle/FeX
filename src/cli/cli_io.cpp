@@ -143,13 +143,13 @@ SaveResult save_equation_outputs(const DrawList& dl, const MathFont& font, const
         return res;
     }
 
-    const std::string effective = backend.empty() ? (ends_with_ci(output_path, ".svg") ? "svg"
+    std::string effective = backend.empty() ? (ends_with_ci(output_path, ".svg") ? "svg"
 #ifdef FEX_WITH_VULKAN
-                                                                                       : "vulkan")
+                                                                                 : "vulkan")
 #else
-                                                                                       : "cpu")
+                                                                                 : "cpu")
 #endif
-                                                  : backend;
+                                            : backend;
 
     if (effective == "svg")
     {
@@ -163,6 +163,51 @@ SaveResult save_equation_outputs(const DrawList& dl, const MathFont& font, const
 
     const bool multi = !sizes.empty();
     const std::span<const float> eff_sizes = multi ? sizes : std::span<const float>(&opt.font_size_px, 1);
+
+    if (effective == "vulkan")
+    {
+#ifdef FEX_WITH_VULKAN
+        VulkanRenderer owned_vk;
+        VulkanRenderer* vk = vk_opt;
+        if (ensure_vk_ready(vk, owned_vk, font, validate, &res.error))
+        {
+            auto textures = vk->render_size_levels(dl, eff_sizes, opt);
+            if (textures.size() != eff_sizes.size())
+            {
+                res.error = "Vulkan render_size_levels failed";
+                return res;
+            }
+            for (size_t i = 0; i < textures.size(); ++i)
+            {
+                const auto img = vk->readback_rgba(textures[i]);
+                vk->destroy_texture(textures[i]);
+                const std::string out_p = multi ? make_sized_path(output_path, eff_sizes[i]) : output_path;
+                if (!write_png(out_p, img, &res.error))
+                {
+                    return res;
+                }
+                res.written_files.push_back(out_p + " (" + std::to_string(img.width) + "x" +
+                                            std::to_string(img.height) + ", vulkan)");
+            }
+            if (validate && vk->validation_error_count() > 0)
+            {
+                res.error = "Vulkan validation reported errors";
+                return res;
+            }
+            res.ok = true;
+            return res;
+        }
+        if (!backend.empty() || validate)
+        {
+            res.error = "Vulkan init failed: " + res.error;
+            return res;
+        }
+        effective = "cpu"; // Vulkan was only the default
+#else
+        res.error = "built without Vulkan support (--no-vulkan)";
+        return res;
+#endif
+    }
 
     if (effective == "cpu")
     {
@@ -181,47 +226,6 @@ SaveResult save_equation_outputs(const DrawList& dl, const MathFont& font, const
         }
         res.ok = true;
         return res;
-    }
-
-    if (effective == "vulkan")
-    {
-#ifdef FEX_WITH_VULKAN
-        VulkanRenderer owned_vk;
-        VulkanRenderer* vk = vk_opt;
-        if (!ensure_vk_ready(vk, owned_vk, font, validate, &res.error))
-        {
-            res.error = "Vulkan init failed: " + res.error;
-            return res;
-        }
-        auto textures = vk->render_size_levels(dl, eff_sizes, opt);
-        if (textures.size() != eff_sizes.size())
-        {
-            res.error = "Vulkan render_size_levels failed";
-            return res;
-        }
-        for (size_t i = 0; i < textures.size(); ++i)
-        {
-            const auto img = vk->readback_rgba(textures[i]);
-            vk->destroy_texture(textures[i]);
-            const std::string out_p = multi ? make_sized_path(output_path, eff_sizes[i]) : output_path;
-            if (!write_png(out_p, img, &res.error))
-            {
-                return res;
-            }
-            res.written_files.push_back(out_p + " (" + std::to_string(img.width) + "x" + std::to_string(img.height) +
-                                        ", vulkan)");
-        }
-        if (validate && vk->validation_error_count() > 0)
-        {
-            res.error = "Vulkan validation reported errors";
-            return res;
-        }
-        res.ok = true;
-        return res;
-#else
-        res.error = "built without Vulkan support (--no-vulkan)";
-        return res;
-#endif
     }
 
     res.error = "unknown backend '" + effective + "'";

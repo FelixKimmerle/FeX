@@ -7815,7 +7815,18 @@ inline void Dependencies::apply_import(Target& target, const ImportedFlags& impo
     append(f.system_include_dirs, imported.includes); // third party: no warnings
     append(f.defines, imported.defines);
     append(f.compile_flags, imported.compile);
-    append(f.link_flags, imported.link);
+    for (const auto& a : imported.link)
+    {
+        // The probe is an arbitrary console executable: don't inherit its subsystem
+        // or MSVC runtime flag (the latter is a compile flag that lld-link rejects).
+        const std::string low = str_lower(a);
+        if (low.starts_with("/subsystem:") || low.starts_with("-subsystem:") || low == "-mt" || low == "/mt" ||
+            low == "-mtd" || low == "/mtd" || low == "-md" || low == "/md" || low == "-mdd" || low == "/mdd")
+        {
+            continue;
+        }
+        f.link_flags.push_back(a);
+    }
 }
 
 // Resolves needed fetched sources, pkg-config packages, nobcpp() and cmake()

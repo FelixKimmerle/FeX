@@ -1,6 +1,6 @@
 # FeX
 
-Small, fast C++20 math equation layout and rendering engine built with [nobcpp](https://github.com/FelixKimmerle/nobcpp).
+Small, fast C++20 math equation layout and rendering engine built with [nobcpp](https://github.com/FelixKimmerle/nobcpp), for Linux and Windows.
 
 Parses a keyboard-friendly syntax (US 75% touch typing, minimal `\`/`{}`) or a LaTeX math subset into a shared AST, lays it out via OpenType `MATH` + TeX Appendix G rules, and outputs zero-copy Vulkan 1.3 textures, RGBA8/PNG, self-contained SVG, or terminal Braille previews.
 
@@ -60,15 +60,18 @@ Rendered at `--size 64` on the Vulkan backend (auto light/dark). Vector example:
 
 - **`src/core/` (`fex_core`):** GPU-free parsers, OpenType `MATH` loader, layout engine, SVG export, and CPU rasterizer (`stb`).
 - **`src/vulkan/` (`fex_vulkan`):** optional Vulkan 1.3 backend (dynamic rendering, `synchronization2`, pooled allocator, `R8_UNORM` glyph atlas, embedded SPIR-V).
+- **`src/imgui/` (`fex_imgui`):** equations as Dear ImGui items, see [below](#dear-imgui).
 - **`src/cli/` (`fex`):** CLI renderer, benchmark, and Helix-style REPL (editor code adapted from [term-calc](https://github.com/FelixKimmerle/term-calc)).
+- **`examples/imgui/` (`fex_gui`):** SDL3 + Dear ImGui application that renders while you type.
 
 ## Build & Fonts
 
-Requires a C++20 compiler, `git` (`stb`), and `curl` + `tar`/`unzip` (default font). Vulkan backend optionally needs `pkg-config vulkan` and `glslc`.
+Requires a C++20 compiler, `git` (`stb`), and `curl` + `tar`/`unzip` (default font). The Vulkan backend needs `glslc` or `glslangValidator` to build; the loader is opened at run time, without it `fex` renders on the CPU. On Windows, build with `clang-cl` (`set CXX=clang-cl`).
 
 ```sh
 c++ -std=c++20 -o nobcpp nobcpp.cpp   # once; self-rebuilds afterwards
 ./nobcpp release                      # build/release/fex
+./nobcpp release --gui run fex_gui    # ImGui example
 ./nobcpp run tests                    # debug + unit & Vulkan validation tests
 ./nobcpp --no-vulkan run tests        # without Vulkan
 ./nobcpp --no-embed-font run tests    # omit ~578 KB embedded default font
@@ -145,7 +148,7 @@ auto dl = fex::layout_equation(parsed.root, font);
 std::string svg = fex::export_svg(dl, font);
 
 fex::VulkanRenderer vk;
-vk.init(font); // pass VulkanConfig::external to borrow a GUI app's VkDevice
+vk.init(font);
 const float sizes[] = {32.0f, 64.0f, 128.0f};
 auto textures = vk.render_size_levels(dl, sizes); // SHADER_READ_ONLY_OPTIMAL, zero readback
 for (auto& t : textures)
@@ -153,6 +156,28 @@ for (auto& t : textures)
     vk.destroy_texture(t);
 }
 ```
+
+GUI applications pass their own device as `VulkanConfig::external` and render inside of their frames: `vk.enqueue(dl)` returns a texture at once, `vk.record(command_buffer)` draws all new ones, without submitting or waiting.
+
+### Dear ImGui
+
+<img alt="fex_gui" src="https://raw.githubusercontent.com/FelixKimmerle/FeX/main/docs/examples/gui.png" width="800">
+
+```cpp
+app->link(add_fex_imgui(b.scope("../FeX"), fex, imgui)); // nobcpp.cpp, with your own ImGui target
+```
+
+```cpp
+fex::ImGuiEquations math; // after ImGui_ImplVulkan_Init()
+math.init({.vulkan = {instance, physical_device, device, queue, queue_family, vkGetInstanceProcAddr}});
+
+math.equation("x = (-b +- sqrt(b^2 - 4ac))/(2a)"); // an item, like ImGui::Text()
+math.text("The area is $A = pi r^2$ for a radius $r$.");
+
+math.record(command_buffer); // every frame, before the render pass with the ImGui draw data
+```
+
+Needs ImGui 1.92 or newer. Without a Vulkan 1.3 device, or with another ImGui backend, the CPU rasterizer draws the equations. [examples/imgui/main.cpp](examples/imgui/main.cpp) is a complete application.
 
 ## Benchmarks
 
@@ -163,4 +188,8 @@ for (auto& t : textures)
 | `x = (-b +- sqrt(b^2 - 4ac))/(2a)` (`14` glyphs, `2` rules) | `2.81 us` | `1.33 us` | `481.17 us` | `62.60 us` |
 | `sum_(k=1)^inf 1/k^2 = pi^2/6` (`12` glyphs, `2` rules) | `2.51 us` | `1.18 us` | `364.44 us` | `64.52 us` |
 
-Format with `clang-format -i nobcpp.cpp fex_build.hpp tools/*.cpp src/*/*.hpp src/*/*.cpp tests/*.cpp`.
+Format with `clang-format -i nobcpp.cpp fex_build.hpp tools/*.cpp src/*/*.hpp src/*/*.cpp examples/*/*.?pp tests/*.?pp tests/fuzz/*.cpp`.
+
+## License
+
+FeX is released under the [MIT License](LICENSE). The embedded default font has its own license, see above.

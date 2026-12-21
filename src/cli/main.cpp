@@ -14,7 +14,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unistd.h>
 #include <vector>
 
 namespace
@@ -31,7 +30,7 @@ void print_usage(const char* argv0)
                  "  -l, --latex                Parse input as LaTeX math subset\n"
                  "  -s, --size <px>            Font size in px (default: 64)\n"
                  "      --sizes <a,b,c>        Render multiple size levels in one GPU batch\n"
-                 "  -b, --backend <mode>       vulkan | cpu | svg\n"
+                 "  -b, --backend <mode>       vulkan | cpu | svg (default: by file name, vulkan if available)\n"
                  "      --font <path>          TrueType (.ttf) math font path (overrides FEX_FONT/default)\n"
                  "      --fg <#RRGGBB[AA]>     Foreground color (default: #111111FF)\n"
                  "      --bg <#RRGGBB[AA]>     Background color (default: #FFFFFFFF)\n"
@@ -186,7 +185,7 @@ int main(int argc, char** argv)
         }
     }
 
-    if (expr.empty() && !interactive && !isatty(STDIN_FILENO))
+    if (expr.empty() && !interactive && !term::is_tty_in())
     {
         std::ostringstream ss;
         ss << std::cin.rdbuf();

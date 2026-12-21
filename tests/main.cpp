@@ -7,6 +7,7 @@
 #include "term_preview.hpp"
 #ifdef FEX_WITH_VULKAN
 #include "vk_renderer.hpp"
+#include "vulkan_host.hpp"
 #endif
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -219,6 +221,7 @@ void test_dual_parser_equiv()
     check_ast_equiv("cases(x, x >= 0; -x, x < 0)", "\\begin{cases} x & x \\ge 0 \\\\ -x & x < 0 \\end{cases}");
     check_ast_equiv("hat(x) + vec(v) in bb(R)^3", "\\hat{x} + \\vec{v} \\in \\mathbb{R}^3");
     check_ast_equiv("x_i^2", "x^2_i");
+    check_ast_equiv("α ≤ ∑_(n=1)^∞ β_n", "\\alpha \\le \\sum_{n=1}^{\\infty} \\beta_n");
     check_ast_equiv("x_i^2", "x_{i}^{2}");
     check_ast_equiv("overbrace(a + b)^n", "\\overbrace{a + b}^{n}");
     check_ast_equiv("underbrace(a + b)_n", "\\underbrace{a + b}_{n}");
@@ -250,6 +253,35 @@ void test_parser_errors()
     CHECK(!fex::parse_latex("{a+b", arena).ok);
     CHECK(!fex::parse_latex("\\left( a", arena).ok);
     CHECK(!fex::parse_latex("\\begin{pmatrix} a \\end{bmatrix}", arena).ok);
+}
+
+void test_nesting_limit()
+{
+    auto repeat = [](const std::string& s, int n)
+    {
+        std::string out;
+        for (int i = 0; i < n; ++i)
+        {
+            out += s;
+        }
+        return out;
+    };
+    const fex::MathFont font = load_test_font();
+    fex::Arena arena;
+
+    const auto nested = fex::parse_fex(repeat("(", 40) + "x" + repeat(")", 40), arena);
+    CHECK(nested.ok);
+    CHECK(fex::layout_equation(nested.root, font).glyphs.size() >= 81);
+
+    // Without a limit, each of these overflows the stack in the parser or in the layout engine.
+    const int n = 20000;
+    CHECK(!fex::parse_fex(repeat("(", n) + "x" + repeat(")", n), arena).ok);
+    CHECK(!fex::parse_fex("x^" + repeat("-", n) + "1", arena).ok);
+    CHECK(!fex::parse_fex(repeat("sqrt(", n) + "x" + repeat(")", n), arena).ok);
+    CHECK(!fex::parse_fex("1" + repeat("/2", n), arena).ok);
+    CHECK(!fex::parse_latex(repeat("{", n) + "x" + repeat("}", n), arena).ok);
+    CHECK(!fex::parse_latex(repeat("\\frac", n), arena).ok);
+    CHECK(!fex::parse_latex(repeat("\\big", n) + "x", arena).ok);
 }
 
 void test_layout_invariants()
@@ -477,6 +509,36 @@ void test_cli_helpers()
 }
 
 #ifdef FEX_WITH_VULKAN
+const char* const kRenderExprs[] = {
+    "x = (-b +- sqrt(b^2 - 4ac))/(2a)",
+    "sum_(k=1)^inf 1/k^2 = pi^2/6",
+    "int_(-inf)^inf e^(-x^2) dx = sqrt(pi)",
+    "pmat(a, b; c, d)",
+};
+
+void check_same_as_cpu(fex::VulkanRenderer& vk, const fex::EquationTexture& tex, const fex::DrawList& dl,
+                       const fex::MathFont& font, const fex::RenderOptions& opt, const char* what)
+{
+    const auto cpu = fex::rasterize_cpu(dl, font, opt);
+    const auto gpu = vk.readback_rgba(tex);
+    CHECK_EQ(gpu.width, cpu.width);
+    CHECK_EQ(gpu.height, cpu.height);
+    CHECK_EQ(gpu.pixels.size(), cpu.pixels.size());
+    CHECK(count_ink_pixels(gpu, opt.bg) > 50);
+    double sum_abs = 0.0;
+    for (size_t i = 0; i < std::min(gpu.pixels.size(), cpu.pixels.size()); ++i)
+    {
+        sum_abs += std::abs(int(gpu.pixels[i]) - int(cpu.pixels[i]));
+    }
+    const double mean_abs = sum_abs / static_cast<double>(std::max<size_t>(1, cpu.pixels.size()));
+    if (mean_abs >= 2.0)
+    {
+        std::fprintf(stderr, "  FAIL mean abs diff %.3f to the CPU rasterizer for '%s' at %.0f px\n", mean_abs, what,
+                     static_cast<double>(opt.font_size_px));
+        ++g_current_failed;
+    }
+}
+
 void test_vulkan_renderer()
 {
     fex::MathFont font = load_test_font();
@@ -491,50 +553,20 @@ void test_vulkan_renderer()
         return;
     }
 
-    const char* const exprs[] = {
-        "x = (-b +- sqrt(b^2 - 4ac))/(2a)",
-        "sum_(k=1)^inf 1/k^2 = pi^2/6",
-        "int_(-inf)^inf e^(-x^2) dx = sqrt(pi)",
-        "pmat(a, b; c, d)",
-    };
-
     fex::Arena arena;
     fex::RenderOptions opt;
     opt.font_size_px = 64.0f;
 
-    for (const char* expr : exprs)
+    for (const char* expr : kRenderExprs)
     {
         arena.reset();
         auto r = fex::parse_fex(expr, arena);
         CHECK(r.ok);
         auto dl = fex::layout_equation(r.root, font);
-
-        auto cpu_img = fex::rasterize_cpu(dl, font, opt);
         auto tex = vk.render_to_texture(dl, opt);
-        CHECK(tex.image != VK_NULL_HANDLE);
-        CHECK_EQ(tex.width, cpu_img.width);
-        CHECK_EQ(tex.height, cpu_img.height);
-
-        auto vk_img = vk.readback_rgba(tex);
-        CHECK_EQ(vk_img.width, cpu_img.width);
-        CHECK_EQ(vk_img.height, cpu_img.height);
-        CHECK(count_ink_pixels(vk_img, opt.bg) > 50);
-
-        double sum_abs = 0.0;
-        const size_t n = std::min(vk_img.pixels.size(), cpu_img.pixels.size());
-        for (size_t i = 0; i < n; ++i)
-        {
-            sum_abs += std::abs(int(vk_img.pixels[i]) - int(cpu_img.pixels[i]));
-        }
-        const double mean_abs = n > 0 ? (sum_abs / static_cast<double>(n)) : 255.0;
-        if (mean_abs >= 8.0)
-        {
-            std::fprintf(stderr, "  FAIL mean abs diff %.3f >= 8.0 for '%s'\n", mean_abs, expr);
-            ++g_current_failed;
-        }
-
+        check_same_as_cpu(vk, tex, dl, font, opt, expr);
         vk.destroy_texture(tex);
-        CHECK(tex.image == VK_NULL_HANDLE);
+        CHECK(!tex);
     }
 
     // Multi-size batch + pool reuse check
@@ -567,31 +599,119 @@ void test_vulkan_renderer()
     CHECK_EQ(vk.validation_error_count(), 0u);
     vk.shutdown();
     CHECK_EQ(vk.validation_error_count(), 0u);
+
+    // An atlas that is too small for all sizes together is refilled in between; too large equations fail.
+    cfg.glyph_atlas_size = 256;
+    CHECK(vk.init(font, cfg, &err));
+    arena.reset();
+    const auto dl = fex::layout_equation(fex::parse_fex(kRenderExprs[0], arena).root, font);
+    const float sizes[] = {60.0f, 62.0f, 64.0f, 66.0f, 68.0f, 70.0f};
+    auto texs = vk.render_size_levels(dl, sizes, opt);
+    CHECK_EQ(texs.size(), std::size(sizes));
+    for (size_t i = 0; i < texs.size(); ++i)
+    {
+        opt.font_size_px = sizes[i];
+        check_same_as_cpu(vk, texs[i], dl, font, opt, "refilled atlas");
+        vk.destroy_texture(texs[i]);
+    }
+    opt.font_size_px = 600.0f; // larger than the atlas
+    CHECK(!vk.render_to_texture(dl, opt));
+    opt.font_size_px = 1.0e6f; // larger than any texture
+    CHECK(!vk.render_to_texture(dl, opt));
+    vk.shutdown();
+    CHECK_EQ(vk.validation_error_count(), 0u);
+}
+
+// The renderer on the device of a host application: enqueue() + record() into the host's frames.
+void test_vulkan_host_device()
+{
+    const fex::MathFont font = load_test_font();
+    VulkanHost host;
+    std::string err;
+    if (!host.init(err))
+    {
+        std::fprintf(stderr, "  FAIL VulkanHost::init failed: %s\n", err.c_str());
+        ++g_current_failed;
+        return;
+    }
+    {
+        fex::VulkanRenderer vk;
+        fex::VulkanConfig cfg;
+        cfg.external = host.handles();
+        cfg.frames_in_flight = VulkanHost::kFramesInFlight;
+        cfg.glyph_atlas_size = 256; // fills up again and again
+        CHECK(vk.init(font, cfg, &err));
+
+        struct Item
+        {
+            fex::DrawList dl;
+            fex::RenderOptions opt;
+            fex::EquationTexture tex;
+        };
+        std::vector<Item> items;
+        fex::Arena arena;
+        for (int frame = 0; frame < 12; ++frame)
+        {
+            for (const char* expr : kRenderExprs)
+            {
+                arena.reset();
+                Item item;
+                item.dl = fex::layout_equation(fex::parse_fex(expr, arena).root, font);
+                item.opt.font_size_px = 30.0f + static_cast<float>(frame);
+                item.tex = vk.enqueue(item.dl, item.opt);
+                CHECK(static_cast<bool>(item.tex));
+                items.push_back(std::move(item));
+            }
+            host.frame(vk);
+        }
+        // Destroying an equation that still waits for its turn, and one that never fits.
+        auto dropped = vk.enqueue(items[0].dl, items[0].opt);
+        vk.destroy_texture(dropped);
+        fex::RenderOptions huge;
+        huge.font_size_px = 600.0f;
+        auto never = vk.enqueue(items[0].dl, huge);
+        for (int frame = 0; frame < 60; ++frame)
+        {
+            host.frame(vk);
+        }
+        for (auto& item : items)
+        {
+            check_same_as_cpu(vk, item.tex, item.dl, font, item.opt, "host frame");
+            vk.destroy_texture(item.tex);
+        }
+        CHECK_EQ(count_ink_pixels(vk.readback_rgba(never), huge.bg), size_t(0));
+    }
+    CHECK_EQ(host.validation_errors, 0u);
 }
 #endif
 
 } // namespace
 
+// Usage: tests [--no-gpu | <part of a test name>]
 int main(int argc, char** argv)
 {
-    const std::string filter = argc > 1 ? argv[1] : "";
+    const std::string arg = argc > 1 ? argv[1] : "";
+    const bool no_gpu = arg == "--no-gpu";
+    const std::string filter = no_gpu ? "" : arg;
     const std::vector<TestCase> tests = {
         {"arena", test_arena},
         {"font_math_table", test_font_math_table},
         {"dual_parser_equiv", test_dual_parser_equiv},
         {"parser_errors", test_parser_errors},
+        {"nesting_limit", test_nesting_limit},
         {"layout_invariants", test_layout_invariants},
         {"svg_and_cpu", test_svg_and_cpu},
         {"cli_helpers", test_cli_helpers},
 #ifdef FEX_WITH_VULKAN
         {"vulkan_renderer", test_vulkan_renderer},
+        {"vulkan_host_device", test_vulkan_host_device},
 #endif
     };
 
     int ran = 0;
     for (const auto& t : tests)
     {
-        if (!filter.empty() && t.name.find(filter) == std::string::npos)
+        if (t.name.find(filter) == std::string::npos || (no_gpu && t.name.starts_with("vulkan")))
         {
             continue;
         }
