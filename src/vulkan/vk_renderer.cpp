@@ -639,9 +639,11 @@ struct VulkanRenderer::Impl
         }
         TextureRecord rec{};
         EquationTexture& tex = rec.tex;
+        // Never used as a storage image: the flag keeps AMD's Windows driver (seen with 23.19 on Vega graphics)
+        // from compressing the texture, which otherwise reads back as if it had only been cleared.
         if (!vk_detail::create_image_2d(mem_pool, m.width, m.height, VK_FORMAT_R8G8B8A8_UNORM,
                                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                                         tex.image, tex.view, rec.mem))
         {
             return {};
