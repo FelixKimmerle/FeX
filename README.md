@@ -164,3 +164,7 @@ for (auto& t : textures)
 | `sum_(k=1)^inf 1/k^2 = pi^2/6` (`12` glyphs, `2` rules) | `2.51 us` | `1.18 us` | `364.44 us` | `64.52 us` |
 
 Format with `clang-format -i nobcpp.cpp fex_build.hpp tools/*.cpp src/*/*.hpp src/*/*.cpp tests/*.cpp`.
+
+## License
+
+FeX is released under the [MIT License](LICENSE). The embedded default font has its own license, see above.
