@@ -567,6 +567,13 @@ void test_vulkan_renderer()
         check_same_as_cpu(vk, tex, dl, font, opt, expr);
         vk.destroy_texture(tex);
         CHECK(!tex);
+
+        fex::RenderOptions light_text = opt;
+        light_text.fg = {0xF4, 0xC0, 0x40, 0xFF};
+        light_text.bg = {0x18, 0x18, 0x1B, 0xFF};
+        tex = vk.render_to_texture(dl, light_text);
+        check_same_as_cpu(vk, tex, dl, font, light_text, "light text");
+        vk.destroy_texture(tex);
     }
 
     // Multi-size batch + pool reuse check

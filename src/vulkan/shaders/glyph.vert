@@ -6,10 +6,6 @@ struct GlyphData
     vec2 size_px;
     vec2 uv_min;
     vec2 uv_max;
-    uint color_rgba;
-    uint pad0;
-    uint pad1;
-    uint pad2;
 };
 
 layout(std430, set = 0, binding = 1) readonly buffer GlyphBuffer
@@ -19,11 +15,11 @@ layout(std430, set = 0, binding = 1) readonly buffer GlyphBuffer
 
 layout(push_constant) uniform PushConstants
 {
+    vec4 color; // premultiplied alpha
     vec2 inv_target_size;
 } pc;
 
 layout(location = 0) out vec2 v_uv;
-layout(location = 1) out vec4 v_color;
 
 void main()
 {
@@ -43,11 +39,4 @@ void main()
     gl_Position = vec4(ndc, 0.0, 1.0);
 
     v_uv = mix(inst.uv_min, inst.uv_max, c);
-    uint col = inst.color_rgba;
-    v_color = vec4(
-        float((col >> 24) & 0xFFu),
-        float((col >> 16) & 0xFFu),
-        float((col >> 8) & 0xFFu),
-        float(col & 0xFFu)
-    ) / 255.0;
 }

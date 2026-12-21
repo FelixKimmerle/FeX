@@ -5,6 +5,7 @@
 #include "vk_memory.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -44,25 +45,31 @@ struct GlyphGpuInstance
     float size_x = 0.0f, size_y = 0.0f;
     float u0 = 0.0f, v0 = 0.0f;
     float u1 = 0.0f, v1 = 0.0f;
-    uint32_t color_rgba = 0;
-    uint32_t pad0 = 0, pad1 = 0, pad2 = 0;
 };
-static_assert(sizeof(GlyphGpuInstance) == 48, "GlyphGpuInstance std430 size mismatch");
+static_assert(sizeof(GlyphGpuInstance) == 32, "GlyphGpuInstance std430 size mismatch");
 
 struct RuleGpuInstance
 {
     float pos_x = 0.0f, pos_y = 0.0f;
     float size_x = 0.0f, size_y = 0.0f;
-    uint32_t color_rgba = 0;
-    uint32_t pad0 = 0;
 };
-static_assert(sizeof(RuleGpuInstance) == 24, "RuleGpuInstance std430 size mismatch");
+static_assert(sizeof(RuleGpuInstance) == 16, "RuleGpuInstance std430 size mismatch");
 
 struct PushConstants
 {
+    std::array<float, 4> color{}; // premultiplied alpha
     float inv_w = 0.0f;
     float inv_h = 0.0f;
 };
+
+constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+
+std::array<float, 4> premultiplied(ColorRGBA c)
+{
+    const float a = static_cast<float>(c.a) / 255.0f;
+    return {static_cast<float>(c.r) / 255.0f * a, static_cast<float>(c.g) / 255.0f * a,
+            static_cast<float>(c.b) / 255.0f * a, a};
+}
 
 struct TextureRecord
 {
@@ -502,7 +509,7 @@ struct VulkanRenderer::Impl
         vk.UpdateDescriptorSets(device, 3, writes, 0, nullptr);
 
         VkPushConstantRange pcr{};
-        pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+        pcr.stageFlags = kPushStages;
         pcr.offset = 0;
         pcr.size = sizeof(PushConstants);
 
@@ -632,9 +639,11 @@ struct VulkanRenderer::Impl
         }
         TextureRecord rec{};
         EquationTexture& tex = rec.tex;
+        // Never used as a storage image: the flag keeps AMD's Windows driver (seen with 23.19 on Vega graphics)
+        // from compressing the texture, which otherwise reads back as if it had only been cleared.
         if (!vk_detail::create_image_2d(mem_pool, m.width, m.height, VK_FORMAT_R8G8B8A8_UNORM,
                                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                                         tex.image, tex.view, rec.mem))
         {
             return {};
@@ -742,11 +751,8 @@ struct VulkanRenderer::Impl
         att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        const float ba = static_cast<float>(opt.bg.a) / 255.0f;
-        att.clearValue.color.float32[0] = (static_cast<float>(opt.bg.r) / 255.0f) * ba;
-        att.clearValue.color.float32[1] = (static_cast<float>(opt.bg.g) / 255.0f) * ba;
-        att.clearValue.color.float32[2] = (static_cast<float>(opt.bg.b) / 255.0f) * ba;
-        att.clearValue.color.float32[3] = ba;
+        const auto bg = premultiplied(opt.bg);
+        std::copy(bg.begin(), bg.end(), att.clearValue.color.float32);
 
         const VkRect2D area{{0, 0}, {target.width, target.height}};
         auto ri = vk_detail::vk_init<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
@@ -762,9 +768,9 @@ struct VulkanRenderer::Impl
             vk.CmdSetViewport(cmd, 0, 1, &vp);
             vk.CmdSetScissor(cmd, 0, 1, &area);
 
-            const PushConstants pc{1.0f / vp.width, 1.0f / vp.height};
+            const PushConstants pc{premultiplied(opt.fg), 1.0f / vp.width, 1.0f / vp.height};
             vk.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &desc_set, 0, nullptr);
-            vk.CmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+            vk.CmdPushConstants(cmd, pipe_layout, kPushStages, 0, sizeof(pc), &pc);
             draw_glyphs(cmd, *draw.dl, opt);
             draw_rules(cmd, *draw.dl, opt);
         }
@@ -795,7 +801,6 @@ struct VulkanRenderer::Impl
             inst.v0 = e->v0;
             inst.u1 = e->u1;
             inst.v1 = e->v1;
-            inst.color_rgba = opt.fg.pack();
         }
         glyph_cursor += count;
         if (count > 0)
@@ -818,7 +823,6 @@ struct VulkanRenderer::Impl
             inst.pos_y = pad + (dl.ascent - (r.y + r.h)) * font_px;
             inst.size_x = r.w * font_px;
             inst.size_y = std::max(1.0f, r.h * font_px);
-            inst.color_rgba = opt.fg.pack();
         }
         rule_cursor += count;
         if (count > 0)
@@ -1144,6 +1148,16 @@ ImageRGBA VulkanRenderer::readback_rgba(const EquationTexture& tex)
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                                     VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+    auto to_host = vk_detail::vk_init<VkMemoryBarrier2>(VK_STRUCTURE_TYPE_MEMORY_BARRIER_2);
+    to_host.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    to_host.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    to_host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    to_host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    auto dependency = vk_detail::vk_init<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &to_host;
+    d.vk.CmdPipelineBarrier2(d.cmd_buf, &dependency);
 
     d.submit_and_wait();
 
