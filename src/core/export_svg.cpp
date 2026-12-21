@@ -144,7 +144,7 @@ bool write_svg(const std::string& path, const DrawList& dl, const MathFont& font
     {
         if (err)
         {
-            *err = "failed to open '" + path + "' for writing";
+            *err = "cannot write '" + path + "'";
         }
         return false;
     }

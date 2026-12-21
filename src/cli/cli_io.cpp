@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <iterator>
 
 namespace fex::cli
 {
@@ -30,10 +31,11 @@ std::vector<float> parse_sizes_list(std::string_view sv)
             char* end = nullptr;
             std::string tmp(part);
             const float val = std::strtof(tmp.c_str(), &end);
-            if (end != tmp.c_str() && val > 0.0f)
+            if (end == tmp.c_str() || *end != '\0' || !std::isfinite(val) || val <= 0.0f)
             {
-                out.push_back(val);
+                return {};
             }
+            out.push_back(val);
         }
         if (comma == std::string_view::npos)
         {
@@ -86,6 +88,16 @@ bool ends_with_ci(std::string_view s, std::string_view suffix)
         }
     }
     return true;
+}
+
+bool has_unsupported_extension(std::string_view path)
+{
+    constexpr std::string_view kExtensions[] = {".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".pdf"};
+    return std::any_of(std::begin(kExtensions), std::end(kExtensions),
+                       [&](std::string_view extension)
+                       {
+                           return ends_with_ci(path, extension);
+                       });
 }
 
 bool load_font_or_default(std::string& font_path, MathFont& font, std::string* err)
@@ -143,13 +155,30 @@ SaveResult save_equation_outputs(const DrawList& dl, const MathFont& font, const
         return res;
     }
 
-    std::string effective = backend.empty() ? (ends_with_ci(output_path, ".svg") ? "svg"
+    const std::string effective = backend.empty() ? (ends_with_ci(output_path, ".svg") ? "svg"
 #ifdef FEX_WITH_VULKAN
-                                                                                 : "vulkan")
+                                                                                       : "vulkan")
 #else
-                                                                                 : "cpu")
+                                                                                       : "cpu")
 #endif
-                                            : backend;
+                                                  : backend;
+
+    if (effective != "vulkan" && effective != "cpu" && effective != "svg")
+    {
+        res.error = "unknown backend '" + effective + "', use vulkan, cpu or svg";
+        return res;
+    }
+    if (has_unsupported_extension(output_path))
+    {
+        res.error = "cannot write '" + output_path + "', only .png and .svg files";
+        return res;
+    }
+    if (ends_with_ci(output_path, effective == "svg" ? ".png" : ".svg"))
+    {
+        res.error = "the backend " + effective + " does not write '" + output_path +
+                    "', leave out the backend or use " + (effective == "svg" ? ".svg" : ".png");
+        return res;
+    }
 
     if (effective == "svg")
     {
@@ -202,33 +231,26 @@ SaveResult save_equation_outputs(const DrawList& dl, const MathFont& font, const
             res.error = "Vulkan init failed: " + res.error;
             return res;
         }
-        effective = "cpu"; // Vulkan was only the default
+        // Vulkan was only the default: use the CPU
 #else
         res.error = "built without Vulkan support (--no-vulkan)";
         return res;
 #endif
     }
 
-    if (effective == "cpu")
+    for (float sz : eff_sizes)
     {
-        for (float sz : eff_sizes)
+        RenderOptions o = opt;
+        o.font_size_px = sz;
+        const auto img = rasterize_cpu(dl, font, o);
+        const std::string out_p = multi ? make_sized_path(output_path, sz) : output_path;
+        if (!write_png(out_p, img, &res.error))
         {
-            RenderOptions o = opt;
-            o.font_size_px = sz;
-            const auto img = rasterize_cpu(dl, font, o);
-            const std::string out_p = multi ? make_sized_path(output_path, sz) : output_path;
-            if (!write_png(out_p, img, &res.error))
-            {
-                return res;
-            }
-            res.written_files.push_back(out_p + " (" + std::to_string(img.width) + "x" + std::to_string(img.height) +
-                                        ")");
+            return res;
         }
-        res.ok = true;
-        return res;
+        res.written_files.push_back(out_p + " (" + std::to_string(img.width) + "x" + std::to_string(img.height) + ")");
     }
-
-    res.error = "unknown backend '" + effective + "'";
+    res.ok = true;
     return res;
 }
 

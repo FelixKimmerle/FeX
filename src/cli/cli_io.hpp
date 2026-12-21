@@ -20,9 +20,12 @@ class VulkanRenderer;
 namespace fex::cli
 {
 
+// "32,64,128"; empty if anything in it is not a positive number.
 std::vector<float> parse_sizes_list(std::string_view sv);
 std::string make_sized_path(const std::string& base_path, float sz);
 bool ends_with_ci(std::string_view s, std::string_view suffix);
+// An image or document format that FeX cannot write.
+bool has_unsupported_extension(std::string_view path);
 
 // Resolves `font_path` (auto-detecting if empty) and loads the font into `font`.
 bool load_font_or_default(std::string& font_path, MathFont& font, std::string* err);
