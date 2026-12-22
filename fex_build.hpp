@@ -71,28 +71,13 @@ inline FexTargets add_fex(nob::Scope s)
         auto font_stage = b.custom("fex_font_stage");
         font_stage->add_copy(font_src->dir() / "ttf/DejaVuMathTeXGyre.ttf", staged_ttf);
 
-        const auto bin2inc_src = s.path("tools/bin2inc.cpp");
-        const auto bin2inc_exe = gen_dir / (nob::target_windows ? "fex_bin2inc.exe" : "fex_bin2inc");
-        const auto& tc = b.toolchain();
-        std::vector<std::string> build_tool_cmd = tc.cxx;
-        build_tool_cmd.insert(build_tool_cmd.end(), tc.extra_flags.begin(), tc.extra_flags.end());
-        if (tc.msvc_like())
-        {
-            const auto tool_obj = gen_dir / "fex_bin2inc.obj";
-            build_tool_cmd.insert(build_tool_cmd.end(), {"/nologo", "/EHsc", "/std:c++20", "/O2", bin2inc_src.string(),
-                                                         "/Fo" + tool_obj.string(), "/Fe" + bin2inc_exe.string()});
-        }
-        else
-        {
-            build_tool_cmd.insert(build_tool_cmd.end(),
-                                  {"-std=c++20", "-O2", bin2inc_src.string(), "-o", bin2inc_exe.string()});
-        }
+        auto bin2inc = s.executable("fex_bin2inc");
+        bin2inc->add_source("tools/bin2inc.cpp");
+        bin2inc->flags.opt = nob::Opt::O2;
 
         auto font_embed = b.custom("fex_font_embed");
         font_embed->link(font_stage);
-        font_embed->add_command(std::move(build_tool_cmd), {bin2inc_src}, {bin2inc_exe});
-        font_embed->add_command({bin2inc_exe.string(), staged_ttf.string(), font_inc.string()},
-                                {bin2inc_exe, staged_ttf}, {font_inc});
+        font_embed->add_command(bin2inc, {staged_ttf.string(), font_inc.string()}, {staged_ttf}, {font_inc});
 
         core->link(font_embed);
         core->add_include_dir(gen_dir, /*is_public=*/false, /*system=*/false);
